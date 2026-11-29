@@ -109,6 +109,7 @@ func requiresAdminAuth(path string) bool {
 		"/api/v1/auth/",
 		"/api/v1/submit",
 		"/api/v1/upload",
+		"/api/v1/category",
 		"/api/v1/config",
 		"/api/v1/accounts",
 		"/api/v1/videos",

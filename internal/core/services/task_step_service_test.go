@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
-	"gorm.io/driver/sqlite"
+	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -56,6 +56,40 @@ func TestResetAllRunningTasksUsesLowercaseStepStatuses(t *testing.T) {
 	}
 	if video.Status != "001" {
 		t.Fatalf("video status = %q, want 001", video.Status)
+	}
+}
+
+func TestResetAllRunningTasksResetsStuckUploadStatuses(t *testing.T) {
+	db := newTaskStepTestDB(t)
+	service := NewTaskStepService(db)
+
+	for _, v := range []model.SavedVideo{
+		{VideoID: "uploading-video", URL: "https://www.youtube.com/watch?v=11111111111", Status: "201"},
+		{VideoID: "uploading-subtitle", URL: "https://www.youtube.com/watch?v=22222222222", Status: "301"},
+		{VideoID: "completed-video", URL: "https://www.youtube.com/watch?v=33333333333", Status: "400"},
+	} {
+		if err := db.Create(&v).Error; err != nil {
+			t.Fatalf("create video %s: %v", v.VideoID, err)
+		}
+	}
+
+	if err := service.ResetAllRunningTasks(); err != nil {
+		t.Fatalf("ResetAllRunningTasks() error = %v", err)
+	}
+
+	want := map[string]string{
+		"uploading-video":    "200",
+		"uploading-subtitle": "300",
+		"completed-video":    "400",
+	}
+	for videoID, wantStatus := range want {
+		var got model.SavedVideo
+		if err := db.Where("video_id = ?", videoID).First(&got).Error; err != nil {
+			t.Fatalf("query %s: %v", videoID, err)
+		}
+		if got.Status != wantStatus {
+			t.Fatalf("video %s status = %q, want %q", videoID, got.Status, wantStatus)
+		}
 	}
 }
 
@@ -594,7 +628,7 @@ func TestUpdateTaskStepStatusFailsWhenStepDoesNotExist(t *testing.T) {
 func newTaskStepTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

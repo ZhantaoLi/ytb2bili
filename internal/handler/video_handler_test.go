@@ -173,6 +173,37 @@ func TestServeVideoFileRejectsPathTraversal(t *testing.T) {
 	}
 }
 
+func TestServeVideoFileRejectsUnsafeVideoID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tmpDir := t.TempDir()
+	videoDir := filepath.Join(tmpDir, "2026-06-22", "video-1")
+	if err := os.MkdirAll(videoDir, 0755); err != nil {
+		t.Fatalf("create video directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(videoDir, "meta.json"), []byte(`{"ok":true}`), 0644); err != nil {
+		t.Fatalf("write meta.json: %v", err)
+	}
+
+	handler := newTestVideoHandler(t, tmpDir)
+	for _, badID := range []string{"*", "..", "../video-1", "video-?"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/videos/bad/files/meta.json", nil)
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = req
+		ctx.Params = gin.Params{
+			{Key: "id", Value: badID},
+			{Key: "filename", Value: "meta.json"},
+		}
+
+		handler.serveVideoFile(ctx)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("serveVideoFile(videoID=%q) status = %d, want %d", badID, rec.Code, http.StatusBadRequest)
+		}
+	}
+}
+
 func newTestVideoHandler(t *testing.T, fileUpDir string) *VideoHandler {
 	t.Helper()
 

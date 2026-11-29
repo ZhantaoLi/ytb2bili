@@ -54,34 +54,44 @@ func NewUploadScheduler(
 func (s *UploadScheduler) SetUp() {
 	// 每5分钟检查一次是否需要上传
 	if _, err := s.Task.AddFunc("0 */5 * * * *", func() {
-		s.mutex.Lock()
+		if !s.mutex.TryLock() {
+			s.logger.Debug("当前已有上传任务执行中，跳过本次检查")
+			return
+		}
 		defer s.mutex.Unlock()
+		defer func() {
+			if r := recover(); r != nil {
+				s.logger.Errorf("上传调度任务发生异常: %v", r)
+			}
+		}()
 
 		// 自动上传开关：关闭时不自动上传，视频停在就绪态(200)等待用户手动上传。
 		// 注意：dashboard 的手动上传(ExecuteManualUpload)不经过这里，不受此开关影响。
-		if !s.App.Config.AutoUpload {
+		if !s.App.Config.IsAutoUpload() {
 			s.logger.Debug("自动上传已关闭，跳过本次自动上传检查")
 			return
 		}
 
 		now := time.Now()
 
-		// 1. 检查是否需要上传视频（每小时一次）
+		// 1. 检查是否需要上传视频（每小时一次，仅在实际上传成功后刷新冷却时间）
 		if now.Sub(s.lastVideoUploadTime) >= time.Hour {
 			s.logger.Info("🔍 检查待上传的视频...")
-			if err := s.uploadNextVideo(); err != nil {
+			uploaded, err := s.uploadNextVideo()
+			if err != nil {
 				s.logger.Errorf("上传视频失败: %v", err)
-			} else {
+			} else if uploaded {
 				s.lastVideoUploadTime = now
 			}
 		}
 
-		// 2. 检查是否需要上传字幕（视频上传1小时后）
+		// 2. 检查是否需要上传字幕（视频上传1小时后，仅在实际上传成功后刷新冷却时间）
 		if now.Sub(s.lastSubtitleUploadTime) >= time.Hour {
 			s.logger.Info("🔍 检查待上传字幕的视频...")
-			if err := s.uploadNextSubtitle(); err != nil {
+			uploaded, err := s.uploadNextSubtitle()
+			if err != nil {
 				s.logger.Errorf("上传字幕失败: %v", err)
-			} else {
+			} else if uploaded {
 				s.lastSubtitleUploadTime = now
 			}
 		}
@@ -93,8 +103,8 @@ func (s *UploadScheduler) SetUp() {
 	s.logger.Info("✓ Upload scheduler started, checking every 5 minutes")
 }
 
-// uploadNextVideo 上传下一个准备好的视频
-func (s *UploadScheduler) uploadNextVideo() error {
+// uploadNextVideo 上传下一个准备好的视频，返回是否实际触发并完成了上传
+func (s *UploadScheduler) uploadNextVideo() (bool, error) {
 	// 查询状态为 '200' (准备就绪) 的视频
 	var videos []struct {
 		ID        uint
@@ -112,12 +122,12 @@ func (s *UploadScheduler) uploadNextVideo() error {
 		Find(&videos).Error
 
 	if err != nil {
-		return fmt.Errorf("查询待上传视频失败: %v", err)
+		return false, fmt.Errorf("查询待上传视频失败: %v", err)
 	}
 
 	if len(videos) == 0 {
 		s.logger.Debug("没有待上传的视频")
-		return nil
+		return false, nil
 	}
 
 	video := videos[0]
@@ -126,31 +136,31 @@ func (s *UploadScheduler) uploadNextVideo() error {
 	// 更新状态为 '201' (上传视频中)
 	updated, err := s.SavedVideoService.UpdateStatusIfCurrent(video.ID, "200", "201")
 	if err != nil {
-		return fmt.Errorf("更新视频状态失败: %v", err)
+		return false, fmt.Errorf("更新视频状态失败: %v", err)
 	}
 	if !updated {
 		s.logger.Infof("视频 %s 状态已被其他执行器抢占，跳过本次自动上传", video.VideoID)
-		return nil
+		return false, nil
 	}
 
 	// 执行上传任务
 	if err := s.executeUploadTask(video.VideoID, "上传到Bilibili"); err != nil {
 		// 上传失败，更新状态为 '299' (上传失败)
 		s.SavedVideoService.UpdateStatus(video.ID, "299")
-		return fmt.Errorf("上传视频失败: %v", err)
+		return false, fmt.Errorf("上传视频失败: %v", err)
 	}
 
 	// 上传成功，更新状态为 '300' (视频已上传，待上传字幕)
 	if err := s.SavedVideoService.UpdateStatus(video.ID, "300"); err != nil {
-		return fmt.Errorf("更新视频状态失败: %v", err)
+		return false, fmt.Errorf("更新视频状态失败: %v", err)
 	}
 
 	s.logger.Infof("✅ 视频上传成功: %s", video.VideoID)
-	return nil
+	return true, nil
 }
 
-// uploadNextSubtitle 上传下一个待上传字幕的视频
-func (s *UploadScheduler) uploadNextSubtitle() error {
+// uploadNextSubtitle 上传下一个待上传字幕的视频，返回是否实际触发并完成了上传
+func (s *UploadScheduler) uploadNextSubtitle() (bool, error) {
 	// 查询状态为 '300' (视频已上传，待上传字幕) 且上传时间超过1小时的视频
 	var videos []struct {
 		ID        uint
@@ -171,12 +181,12 @@ func (s *UploadScheduler) uploadNextSubtitle() error {
 		Find(&videos).Error
 
 	if err != nil {
-		return fmt.Errorf("查询待上传字幕的视频失败: %v", err)
+		return false, fmt.Errorf("查询待上传字幕的视频失败: %v", err)
 	}
 
 	if len(videos) == 0 {
 		s.logger.Debug("没有待上传字幕的视频")
-		return nil
+		return false, nil
 	}
 
 	video := videos[0]
@@ -185,27 +195,27 @@ func (s *UploadScheduler) uploadNextSubtitle() error {
 	// 更新状态为 '301' (上传字幕中)
 	updated, err := s.SavedVideoService.UpdateStatusIfCurrent(video.ID, "300", "301")
 	if err != nil {
-		return fmt.Errorf("更新视频状态失败: %v", err)
+		return false, fmt.Errorf("更新视频状态失败: %v", err)
 	}
 	if !updated {
 		s.logger.Infof("视频 %s 字幕状态已被其他执行器抢占，跳过本次自动上传", video.VideoID)
-		return nil
+		return false, nil
 	}
 
 	// 执行上传字幕任务
 	if err := s.executeUploadTask(video.VideoID, "上传字幕到Bilibili"); err != nil {
 		// 上传失败，更新状态为 '399' (字幕上传失败)
 		s.SavedVideoService.UpdateStatus(video.ID, "399")
-		return fmt.Errorf("上传字幕失败: %v", err)
+		return false, fmt.Errorf("上传字幕失败: %v", err)
 	}
 
 	// 上传成功，更新状态为 '400' (全部完成)
 	if err := s.SavedVideoService.UpdateStatus(video.ID, "400"); err != nil {
-		return fmt.Errorf("更新视频状态失败: %v", err)
+		return false, fmt.Errorf("更新视频状态失败: %v", err)
 	}
 
 	s.logger.Infof("✅ 字幕上传成功: %s", video.VideoID)
-	return nil
+	return true, nil
 }
 
 // executeUploadTask 执行上传任务
@@ -249,8 +259,17 @@ func (s *UploadScheduler) executeUploadTask(videoID, taskName string) error {
 
 	s.logger.Infof("开始执行上传任务: %s (VideoID: %s)", taskName, videoID)
 
-	// 执行任务
-	result := chain.Run(false)
+	// 执行任务（捕获 panic 避免上传协程崩溃导致状态停在上传中）
+	result := func() (res map[string]interface{}) {
+		defer func() {
+			if r := recover(); r != nil {
+				res = map[string]interface{}{
+					"error": fmt.Sprintf("上传任务执行异常: %v", r),
+				}
+			}
+		}()
+		return chain.Run(false)
+	}()
 
 	// 检查执行结果
 	success := true

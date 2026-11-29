@@ -30,8 +30,18 @@ import (
 // # Unix/Linux/Mac
 // openssl rand -base64 32
 
+// Version 和 BuildTime 可在编译时通过 -ldflags "-X main.Version=... -X main.BuildTime=..." 注入
+var (
+	Version   = "dev"
+	BuildTime = "unknown"
+)
+
 // AppLifecycle 应用程序生命周期
 type AppLifecycle struct {
+	server *core.AppServer
+	cron   *cron.Cron
+	db     *gorm.DB
+	logger *zap.SugaredLogger
 }
 
 func runServerAsync(run func() error, logger *zap.SugaredLogger) <-chan error {
@@ -49,14 +59,42 @@ func runServerAsync(run func() error, logger *zap.SugaredLogger) <-chan error {
 
 // OnStart 应用程序启动时执行
 func (l *AppLifecycle) OnStart(context.Context) error {
-	log.Println("AppLifecycle OnStart")
+	if l.logger != nil {
+		l.logger.Infof("AppLifecycle OnStart (version=%s, build_time=%s)", Version, BuildTime)
+	} else {
+		log.Printf("AppLifecycle OnStart (version=%s, build_time=%s)", Version, BuildTime)
+	}
 	return nil
 }
 
 // OnStop 应用程序停止时执行
-func (l *AppLifecycle) OnStop(context.Context) error {
+func (l *AppLifecycle) OnStop(ctx context.Context) error {
 	log.Println("AppLifecycle OnStop")
-	return nil
+
+	if l.cron != nil {
+		stopCtx := l.cron.Stop()
+		select {
+		case <-stopCtx.Done():
+		case <-ctx.Done():
+		}
+	}
+
+	var firstErr error
+	if l.server != nil {
+		if err := l.server.Shutdown(ctx); err != nil {
+			firstErr = err
+		}
+	}
+
+	if l.db != nil {
+		if sqlDB, err := l.db.DB(); err == nil {
+			if closeErr := sqlDB.Close(); closeErr != nil && firstErr == nil {
+				firstErr = closeErr
+			}
+		}
+	}
+
+	return firstErr
 }
 
 func main() {
@@ -149,8 +187,13 @@ func main() {
 		// }),
 
 		// 生命周期管理
-		fx.Provide(func() *AppLifecycle {
-			return &AppLifecycle{}
+		fx.Provide(func(server *core.AppServer, task *cron.Cron, db *gorm.DB, logger *zap.SugaredLogger) *AppLifecycle {
+			return &AppLifecycle{
+				server: server,
+				cron:   task,
+				db:     db,
+				logger: logger,
+			}
 		}),
 
 		// 初始化数据库
@@ -260,9 +303,11 @@ func main() {
 			// 健康检查
 			server.Engine.GET("/health", func(c *gin.Context) {
 				c.JSON(200, gin.H{
-					"status":  "ok",
-					"message": "Bili Up Backend API is running",
-					"time":    time.Now().Format(time.RFC3339),
+					"status":     "ok",
+					"message":    "Bili Up Backend API is running",
+					"version":    Version,
+					"build_time": BuildTime,
+					"time":       time.Now().Format(time.RFC3339),
 				})
 			})
 
@@ -304,14 +349,12 @@ func main() {
 		}),
 	)
 
-	// 启动应用程序
-	go func() {
-
-		if err := app.Start(context.Background()); err != nil {
-			log.Fatal(err)
-		}
-
-	}()
+	// 同步启动应用程序，确保所有 Invoke（含 serverErrCh 初始化）与 OnStart 完成后再进入事件循环
+	startCtx, startCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer startCancel()
+	if err := app.Start(startCtx); err != nil {
+		log.Fatal(err)
+	}
 
 	// 监听退出信号或 HTTP 服务启动失败
 	quit := make(chan os.Signal, 1)
@@ -325,7 +368,7 @@ func main() {
 	log.Println("🛑 Shutting down gracefully...")
 
 	// 关闭应用程序
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := app.Stop(ctx); err != nil {
 		log.Fatal(err)

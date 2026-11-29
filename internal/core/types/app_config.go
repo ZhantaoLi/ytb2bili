@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/BurntSushi/toml"
 )
 
 // AppConfig 应用程序配置
 type AppConfig struct {
+	mu          sync.RWMutex  `toml:"-"`
 	Path        string        `toml:"-"`
 	Listen      string        `toml:"listen"`
 	Environment string        `toml:"environment"`
@@ -355,8 +357,63 @@ func LoadConfig(configFile string) (*AppConfig, error) {
 	return config, nil
 }
 
-// SaveConfig 保存配置（只保存可配置字段，不保存硬编码配置）
+// Lock 获取配置写锁
+func (c *AppConfig) Lock() {
+	if c != nil {
+		c.mu.Lock()
+	}
+}
+
+// Unlock 释放配置写锁
+func (c *AppConfig) Unlock() {
+	if c != nil {
+		c.mu.Unlock()
+	}
+}
+
+// RLock 获取配置读锁
+func (c *AppConfig) RLock() {
+	if c != nil {
+		c.mu.RLock()
+	}
+}
+
+// RUnlock 释放配置读锁
+func (c *AppConfig) RUnlock() {
+	if c != nil {
+		c.mu.RUnlock()
+	}
+}
+
+// IsAutoUpload 线程安全读取自动上传开关
+func (c *AppConfig) IsAutoUpload() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.AutoUpload
+}
+
+// SaveConfig 保存配置（只保存可配置字段，原子写入避免中断损坏）
 func SaveConfig(config *AppConfig) error {
+	if config == nil {
+		return fmt.Errorf("config is nil")
+	}
+	config.RLock()
+	defer config.RUnlock()
+	return saveConfigLocked(config)
+}
+
+// SaveConfigLocked 在调用方已持有 config.Lock() 或 config.RLock() 时原子保存配置
+func SaveConfigLocked(config *AppConfig) error {
+	if config == nil {
+		return fmt.Errorf("config is nil")
+	}
+	return saveConfigLocked(config)
+}
+
+func saveConfigLocked(config *AppConfig) error {
 	// 只保存用户可配置的字段
 	fileConfig := struct {
 		Listen                 string                  `toml:"listen"`
@@ -417,5 +474,44 @@ func SaveConfig(config *AppConfig) error {
 		return err
 	}
 
-	return os.WriteFile(config.Path, buf.Bytes(), 0600)
+	dir := filepath.Dir(config.Path)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return err
+		}
+	}
+
+	tmpFile, err := os.CreateTemp(dir, ".config.toml.*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmpFile.Chmod(0600); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if _, err := tmpFile.Write(buf.Bytes()); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+
+	if err := os.Rename(tmpPath, config.Path); err != nil {
+		return err
+	}
+	cleanupTmp = false
+	return nil
 }

@@ -134,6 +134,7 @@ func (h *SubtitleHandler) saveVideoSubtitles(c *gin.Context) {
 	if err == nil {
 		// 找到了记录（可能是已删除的），更新字段
 		isExisting = true
+		wasDeleted := existingVideo.DeletedAt.Valid
 		existingVideo.URL = req.URL
 		existingVideo.Title = req.Title
 		existingVideo.Description = req.Description
@@ -156,7 +157,7 @@ func (h *SubtitleHandler) saveVideoSubtitles(c *gin.Context) {
 		}
 		savedVideo = &existingVideo
 
-		if existingVideo.DeletedAt.Valid {
+		if wasDeleted {
 			fmt.Printf("✅ 恢复已删除的视频: %s\n", videoID)
 		}
 	} else if err == gorm.ErrRecordNotFound {
@@ -340,8 +341,11 @@ func (h *SubtitleHandler) convertToNetscapeFormat(cookiesStr string) (string, er
 				continue
 			}
 
-			name := strings.TrimSpace(kv[0])
-			value := strings.TrimSpace(kv[1])
+			name := sanitizeNetscapeCookieField(kv[0])
+			value := sanitizeNetscapeCookieField(kv[1])
+			if name == "" {
+				continue
+			}
 
 			// Netscape 格式：domain	flag	path	secure	expiration	name	value
 			// 使用默认值
@@ -362,7 +366,7 @@ func (h *SubtitleHandler) convertToNetscapeFormat(cookiesStr string) (string, er
 		// Netscape 格式：
 		// domain	flag	path	secure	expiration	name	value
 
-		domain := cookie.Domain
+		domain := sanitizeNetscapeCookieField(cookie.Domain)
 		if domain == "" {
 			domain = ".youtube.com"
 		}
@@ -375,7 +379,7 @@ func (h *SubtitleHandler) convertToNetscapeFormat(cookiesStr string) (string, er
 			flag = "TRUE"
 		}
 
-		path := cookie.Path
+		path := sanitizeNetscapeCookieField(cookie.Path)
 		if path == "" {
 			path = "/"
 		}
@@ -391,6 +395,12 @@ func (h *SubtitleHandler) convertToNetscapeFormat(cookiesStr string) (string, er
 			expiration = strconv.FormatInt(int64(cookie.ExpirationDate), 10)
 		}
 
+		name := sanitizeNetscapeCookieField(cookie.Name)
+		value := sanitizeNetscapeCookieField(cookie.Value)
+		if name == "" {
+			continue
+		}
+
 		// 构建 Netscape 格式行
 		line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s",
 			domain,
@@ -398,14 +408,19 @@ func (h *SubtitleHandler) convertToNetscapeFormat(cookiesStr string) (string, er
 			path,
 			secure,
 			expiration,
-			cookie.Name,
-			cookie.Value,
+			name,
+			value,
 		)
 
 		lines = append(lines, line)
 	}
 
 	return strings.Join(lines, "\n"), nil
+}
+
+func sanitizeNetscapeCookieField(s string) string {
+	s = strings.TrimSpace(s)
+	return strings.NewReplacer("\r", "", "\n", "", "\t", "").Replace(s)
 }
 
 // cleanupOldCookiesFiles 清理旧的 cookies 文件

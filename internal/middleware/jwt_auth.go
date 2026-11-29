@@ -67,7 +67,9 @@ func (m *JWTAuthMiddleware) RequireAuth() gin.HandlerFunc {
 // GetUserID 从上下文获取用户ID
 func GetUserID(c *gin.Context) string {
 	if userID, exists := c.Get("user_id"); exists {
-		return userID.(string)
+		if id, ok := userID.(string); ok {
+			return id
+		}
 	}
 	return ""
 }
@@ -75,7 +77,9 @@ func GetUserID(c *gin.Context) string {
 // GetUsername 从上下文获取用户名
 func GetUsername(c *gin.Context) string {
 	if username, exists := c.Get("username"); exists {
-		return username.(string)
+		if name, ok := username.(string); ok {
+			return name
+		}
 	}
 	return ""
 }

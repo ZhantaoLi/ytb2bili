@@ -12,7 +12,7 @@ import (
 	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
-	"gorm.io/driver/sqlite"
+	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -30,6 +30,29 @@ func TestAdminMiddlewareProtectsManagementRoutesRegisteredAfterAuth(t *testing.T
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/videos", nil)
+	rec := httptest.NewRecorder()
+
+	app.Engine.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+}
+
+func TestAdminMiddlewareProtectsCategoryRouteRegisteredAfterAuth(t *testing.T) {
+	config := types.NewDefaultConfig()
+	config.Auth.JWTSecret = "test-secret"
+	app := core.NewServer(config, zap.NewNop().Sugar())
+	app.Init(nil)
+
+	authHandler := NewAuthHandler(app)
+	authHandler.RegisterRoutes(app)
+
+	app.Engine.GET("/api/v1/category/list", func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/category/list", nil)
 	rec := httptest.NewRecorder()
 
 	app.Engine.ServeHTTP(rec, req)
@@ -83,7 +106,7 @@ func TestEnsureAdminUserDoesNotCreateDefaultCredentialsWithoutConfiguration(t *t
 	t.Setenv("YTB2BILI_ADMIN_USERNAME", "")
 	t.Setenv("YTB2BILI_ADMIN_PASSWORD", "")
 
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -112,7 +135,7 @@ func TestAdminSetupStatusRequiresSetupWhenNoAdminExists(t *testing.T) {
 	t.Setenv("YTB2BILI_ADMIN_USERNAME", "")
 	t.Setenv("YTB2BILI_ADMIN_PASSWORD", "")
 
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -149,7 +172,7 @@ func TestAdminSetupCreatesFirstAdminAndReturnsToken(t *testing.T) {
 	t.Setenv("YTB2BILI_ADMIN_USERNAME", "")
 	t.Setenv("YTB2BILI_ADMIN_PASSWORD", "")
 
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -196,7 +219,7 @@ func TestAdminSetupRejectsWhenAdminAlreadyExists(t *testing.T) {
 	t.Setenv("YTB2BILI_ADMIN_USERNAME", "")
 	t.Setenv("YTB2BILI_ADMIN_PASSWORD", "")
 
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -239,7 +262,7 @@ func TestAdminLoginRejectsLegacyDefaultCredentials(t *testing.T) {
 	t.Setenv("YTB2BILI_ADMIN_USERNAME", "")
 	t.Setenv("YTB2BILI_ADMIN_PASSWORD", "")
 
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -284,7 +307,7 @@ func TestEnsureAdminUserCreatesConfiguredAdmin(t *testing.T) {
 	t.Setenv("YTB2BILI_ADMIN_PASSWORD", "change-me-strong-password")
 	t.Setenv("YTB2BILI_ADMIN_EMAIL", "owner@example.test")
 
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -312,7 +335,7 @@ func TestEnsureAdminUserCreatesConfiguredAdmin(t *testing.T) {
 }
 
 func TestEnsureAdminUserLegacyIsDisabled(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

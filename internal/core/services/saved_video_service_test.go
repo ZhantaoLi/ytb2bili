@@ -4,12 +4,12 @@ import (
 	"testing"
 
 	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
-	"gorm.io/driver/sqlite"
+	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
 func TestGetPendingVideosIncludesURLOnlyTasksForASRFlow(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -39,7 +39,7 @@ func TestGetPendingVideosIncludesURLOnlyTasksForASRFlow(t *testing.T) {
 }
 
 func TestUpdateStatusIfCurrentPreventsStaleTransitions(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestUpdateStatusIfCurrentPreventsStaleTransitions(t *testing.T) {
 }
 
 func TestUpdateGeneratedMetadataPreservesExistingStatus(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

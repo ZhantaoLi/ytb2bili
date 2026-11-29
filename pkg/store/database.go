@@ -69,12 +69,43 @@ func NewDatabase(config *types.AppConfig) (*gorm.DB, error) {
 		return nil, err
 	}
 
-	// 设置连接池参数
-	sqlDB.SetMaxIdleConns(10)
-	sqlDB.SetMaxOpenConns(100)
-	sqlDB.SetConnMaxLifetime(time.Hour)
+	// 按数据库类型配置连接池参数；SQLite 使用单连接 + WAL + busy_timeout 避免并发写入 SQLITE_BUSY
+	switch config.Database.Type {
+	case "sqlite", "sqlite3":
+		sqlDB.SetMaxIdleConns(1)
+		sqlDB.SetMaxOpenConns(1)
+		sqlDB.SetConnMaxLifetime(0)
+
+		if err := configureSQLitePragmas(db, config.Database.GetDSN()); err != nil {
+			_ = sqlDB.Close()
+			return nil, fmt.Errorf("failed to configure SQLite pragmas: %w", err)
+		}
+	default:
+		sqlDB.SetMaxIdleConns(10)
+		sqlDB.SetMaxOpenConns(100)
+		sqlDB.SetConnMaxLifetime(time.Hour)
+	}
 
 	return db, nil
+}
+
+func configureSQLitePragmas(db *gorm.DB, dsn string) error {
+	if err := db.Exec("PRAGMA busy_timeout = 5000;").Error; err != nil {
+		return err
+	}
+	if err := db.Exec("PRAGMA foreign_keys = ON;").Error; err != nil {
+		return err
+	}
+	if !isMemorySQLiteDSN(dsn) {
+		if err := db.Exec("PRAGMA journal_mode = WAL;").Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func isMemorySQLiteDSN(dsn string) bool {
+	return dsn == "" || dsn == ":memory:" || strings.Contains(dsn, "mode=memory") || strings.Contains(dsn, "::memory:")
 }
 
 func gormLogLevel(debug bool) logger.LogLevel {

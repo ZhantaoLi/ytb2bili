@@ -39,6 +39,11 @@ func ExtractBvidFromURL(url string) string {
 	return ""
 }
 
+var (
+	biliPagePattern   = regexp.MustCompile(`^[0-9]+$`)
+	safeVideoIDRegexp = regexp.MustCompile(`^[0-9A-Za-z_-]+$`)
+)
+
 func extractBiliVideoID(videoURL string) string {
 	// 去掉前缀 ":"
 	videoURL = strings.TrimPrefix(videoURL, ":")
@@ -53,9 +58,12 @@ func extractBiliVideoID(videoURL string) string {
 	// 提取路径中的视频 ID
 	pathSegments := strings.Split(parsedURL.Path, "/")
 	if len(pathSegments) > 2 {
-		videoID := pathSegments[2]
-		// 检查是否有分页参数
-		if page := parsedURL.Query().Get("p"); page != "" {
+		videoID := strings.TrimSpace(pathSegments[2])
+		if videoID == "" || !safeVideoIDRegexp.MatchString(videoID) {
+			return ""
+		}
+		// 仅允许纯数字分页参数，避免路径穿越或特殊字符注入
+		if page := strings.TrimSpace(parsedURL.Query().Get("p")); page != "" && biliPagePattern.MatchString(page) {
 			videoID += "_p" + page
 		}
 		return videoID
@@ -79,19 +87,31 @@ func extractYoutTuBeVideoID(url string) (string, error) {
 }
 
 func ExtractVideoID(videoURL string) string {
-
-	parsedURL, err := url.Parse(videoURL)
-	if err != nil {
-		fmt.Printf("URL 解析失败: %v\n", err)
-		return "unknown"
+	videoURL = strings.TrimSpace(videoURL)
+	if videoURL == "" {
+		return ""
 	}
 
-	host := parsedURL.Host
+	// 支持直接传入 11 位 YouTube 视频 ID 或 B站 BV 号
+	if len(videoURL) == 11 && safeVideoIDRegexp.MatchString(videoURL) && !strings.Contains(videoURL, "/") {
+		return videoURL
+	}
+	if bvid := ExtractBvidFromURL(videoURL); bvid != "" && strings.HasPrefix(videoURL, "BV") && len(videoURL) == 12 {
+		return bvid
+	}
+
+	parsedURL, err := url.Parse(videoURL)
+	if err != nil || parsedURL.Host == "" {
+		fmt.Printf("URL 解析失败: %v\n", err)
+		return ""
+	}
+
+	host := strings.ToLower(parsedURL.Host)
 	if strings.Contains(host, "youtube.com") || strings.Contains(host, "youtu.be") {
 		videoId, _ := extractYoutTuBeVideoID(videoURL)
 		return videoId
 	} else if strings.Contains(host, "bilibili.com") || strings.Contains(host, "b23.tv") {
 		return extractBiliVideoID(videoURL)
 	}
-	return RandString(12)
+	return ""
 }

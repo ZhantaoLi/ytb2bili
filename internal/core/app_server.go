@@ -2,10 +2,12 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
@@ -23,6 +25,8 @@ type AppServer struct {
 	DB        *gorm.DB
 	CosClient *cos.CosClient // COS客户端
 
+	mu         sync.Mutex
+	httpServer *http.Server
 }
 
 // NewServer 创建新的服务器实例
@@ -137,12 +141,32 @@ func (s *AppServer) Run() error {
 
 	fmt.Println("listening on ---> ", s.Config.Listen)
 
-	return s.Engine.Run(s.Config.Listen)
+	srv := &http.Server{
+		Addr:              s.Config.Listen,
+		Handler:           s.Engine,
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+
+	s.mu.Lock()
+	s.httpServer = srv
+	s.mu.Unlock()
+
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
 
 // Shutdown 优雅关闭服务器
 func (s *AppServer) Shutdown(ctx context.Context) error {
 	s.Logger.Info("Shutting down server...")
 
-	return nil
+	s.mu.Lock()
+	srv := s.httpServer
+	s.mu.Unlock()
+
+	if srv == nil {
+		return nil
+	}
+	return srv.Shutdown(ctx)
 }

@@ -448,18 +448,27 @@ func (s *TaskStepService) ResetAllRunningTasks() error {
 
 	taskStepsAffected := result.RowsAffected
 
-	// 重置相关视频的状态
-	// 将状态为 "002"(处理中) 的视频重置为 "001"(待处理)
-	videoResult := tx.Model(&model.SavedVideo{}).
-		Where("status = ?", "002").
-		Update("status", "001")
-
-	if videoResult.Error != nil {
-		tx.Rollback()
-		return fmt.Errorf("failed to reset running video status: %v", videoResult.Error)
+	// 重置中断在运行态的视频状态：
+	// 002(处理中) -> 001(待处理), 201(上传视频中) -> 200(待上传), 301(上传字幕中) -> 300(待传字幕)
+	statusTransitions := []struct {
+		from string
+		to   string
+	}{
+		{from: "002", to: "001"},
+		{from: "201", to: "200"},
+		{from: "301", to: "300"},
 	}
-
-	videosAffected := videoResult.RowsAffected
+	var videosAffected int64
+	for _, transition := range statusTransitions {
+		videoResult := tx.Model(&model.SavedVideo{}).
+			Where("status = ?", transition.from).
+			Update("status", transition.to)
+		if videoResult.Error != nil {
+			tx.Rollback()
+			return fmt.Errorf("failed to reset running video status %s -> %s: %v", transition.from, transition.to, videoResult.Error)
+		}
+		videosAffected += videoResult.RowsAffected
+	}
 
 	// 提交事务
 	if err := tx.Commit().Error; err != nil {

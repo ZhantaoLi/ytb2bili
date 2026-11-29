@@ -91,8 +91,7 @@ func (m *JWTManager) GenerateRefreshToken(userID string) (string, error) {
 	return token.SignedString([]byte(m.config.SecretKey))
 }
 
-// ValidateToken 验证 token
-func (m *JWTManager) ValidateToken(tokenString string) (*Claims, error) {
+func (m *JWTManager) parseToken(tokenString string) (*Claims, error) {
 	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, errors.New("unexpected signing method")
@@ -111,9 +110,21 @@ func (m *JWTManager) ValidateToken(tokenString string) (*Claims, error) {
 	return nil, errors.New("invalid token")
 }
 
+// ValidateToken 验证访问 token（拒绝 refresh token）
+func (m *JWTManager) ValidateToken(tokenString string) (*Claims, error) {
+	claims, err := m.parseToken(tokenString)
+	if err != nil {
+		return nil, err
+	}
+	if claims.Issuer != "ytb2bili" {
+		return nil, errors.New("invalid token issuer")
+	}
+	return claims, nil
+}
+
 // RefreshToken 刷新 token
 func (m *JWTManager) RefreshToken(refreshTokenString string) (string, error) {
-	claims, err := m.ValidateToken(refreshTokenString)
+	claims, err := m.parseToken(refreshTokenString)
 	if err != nil {
 		return "", err
 	}
