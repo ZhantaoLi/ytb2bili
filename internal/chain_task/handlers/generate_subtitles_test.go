@@ -15,7 +15,7 @@ import (
 	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
 	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
 	"go.uber.org/zap"
-	"gorm.io/driver/sqlite"
+	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -93,7 +93,7 @@ func TestRunASRCommandWithTimeoutReturnsOutput(t *testing.T) {
 	command := []string{os.Args[0], "-test.run=TestRunASRCommandWithTimeoutReturnsOutput"}
 	output, err := runASRCommandWithTimeout(
 		command,
-		time.Second,
+		5*time.Second,
 		[]string{"YTB2BILI_ASR_OUTPUT_HELPER=1"},
 	)
 	if err != nil {

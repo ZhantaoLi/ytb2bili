@@ -6,6 +6,7 @@ import (
 	"github.com/ZhantaoLi/ytb2bili/internal/core"
 	"github.com/ZhantaoLi/ytb2bili/pkg/cos"
 	bilibili2 "github.com/difyz9/bilibili-go-sdk/bilibili"
+	"github.com/google/uuid"
 	"log"
 	"net/http"
 	"os"
@@ -242,7 +243,7 @@ func safeUploadTempPath(tempDir, filename string) (string, error) {
 		return "", fmt.Errorf("path separators are not allowed")
 	}
 
-	return filepath.Join(tempDir, filename), nil
+	return filepath.Join(tempDir, fmt.Sprintf("%s_%s", uuid.NewString(), filename)), nil
 }
 
 // SubmitVideoRequest 提交视频请求

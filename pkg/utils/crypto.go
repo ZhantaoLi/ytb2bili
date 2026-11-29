@@ -54,12 +54,16 @@ func AesDecrypt(keyStr string, dataStr string) ([]byte, error) {
 	}
 
 	blockSize := block.BlockSize()
+	if len(data) == 0 || len(data)%blockSize != 0 {
+		return nil, errors.New("invalid ciphertext block length")
+	}
+
 	blockMode := cipher.NewCBCDecrypter(block, key[:blockSize])
 	result := make([]byte, len(data))
 	//执行解密
 	blockMode.CryptBlocks(result, data)
 	//去除填充
-	result, err = pkcs7UnPadding(result)
+	result, err = pkcs7UnPadding(result, blockSize)
 	if err != nil {
 		return nil, err
 	}
@@ -72,12 +76,20 @@ func pkcs7Padding(data []byte, blockSize int) []byte {
 	return append(data, padText...)
 }
 
-func pkcs7UnPadding(data []byte) ([]byte, error) {
+func pkcs7UnPadding(data []byte, blockSize int) ([]byte, error) {
 	length := len(data)
 	if length == 0 {
 		return nil, errors.New("empty encrypt data")
 	}
 	unPadding := int(data[length-1])
+	if unPadding <= 0 || unPadding > length || unPadding > blockSize {
+		return nil, errors.New("invalid pkcs7 padding")
+	}
+	for _, b := range data[length-unPadding:] {
+		if int(b) != unPadding {
+			return nil, errors.New("invalid pkcs7 padding")
+		}
+	}
 	return data[:(length - unPadding)], nil
 }
 

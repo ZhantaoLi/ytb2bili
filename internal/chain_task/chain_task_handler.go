@@ -54,10 +54,18 @@ func (h *ChainTaskHandler) SetUp() {
 	h.resetRunningTasksOnStartup()
 
 	// 添加定时任务
-	h.Task.AddFunc("*/5 * * * * *", func() {
-
-		h.mutex.Lock()
+	if _, err := h.Task.AddFunc("*/5 * * * * *", func() {
+		if !h.mutex.TryLock() {
+			h.App.Logger.Debug("当前有任务正在执行，跳过本次调度")
+			return
+		}
 		defer h.mutex.Unlock()
+		defer func() {
+			if r := recover(); r != nil {
+				h.App.Logger.Errorf("任务链调度异常: %v", r)
+			}
+			h.isRunning = false
+		}()
 
 		if h.isRunning {
 			h.App.Logger.Debug("当前有任务正在执行，跳过本次请求")
@@ -68,7 +76,7 @@ func (h *ChainTaskHandler) SetUp() {
 		retrySteps, err := h.getRetrySteps()
 		if err != nil {
 			h.App.Logger.Errorf("查询重试步骤失败: %v", err)
-		} else if executableSteps := executableRetrySteps(retrySteps, h.App.Config.AutoUpload); len(executableSteps) > 0 {
+		} else if executableSteps := executableRetrySteps(retrySteps, h.App.Config.IsAutoUpload()); len(executableSteps) > 0 {
 			h.App.Logger.Infof("发现 %d 个待重试的步骤", len(executableSteps))
 			h.isRunning = true
 
@@ -80,7 +88,6 @@ func (h *ChainTaskHandler) SetUp() {
 				}
 			}
 
-			h.isRunning = false
 			return
 		}
 
@@ -117,9 +124,11 @@ func (h *ChainTaskHandler) SetUp() {
 		// 执行任务链
 		h.RunTaskChain(*task)
 
-		h.isRunning = false
 		h.App.Logger.Debug("任务链执行完成")
-	})
+	}); err != nil {
+		h.App.Logger.Errorf("注册任务链定时任务失败: %v", err)
+		return
+	}
 
 	// 启动 cron 调度器
 	h.Task.Start()
@@ -333,6 +342,19 @@ func (h *ChainTaskHandler) RunSingleTaskStep(videoID, stepName string) error {
 		return nil
 	}
 
+	// 先构建任务步骤，避免构建失败时把步骤永久留在 running 状态
+	task, err := h.buildSingleTaskStep(stepName, stateManager)
+	if err != nil {
+		_ = h.TaskStepService.UpdateTaskStepStatus(videoID, stepName, "failed", err.Error())
+		return err
+	}
+
+	if task == nil {
+		err := fmt.Errorf("任务步骤未创建: %s", stepName)
+		_ = h.TaskStepService.UpdateTaskStepStatus(videoID, stepName, "failed", err.Error())
+		return err
+	}
+
 	// 重置步骤状态
 	if err := h.TaskStepService.ResetTaskStep(videoID, stepName); err != nil {
 		h.App.Logger.Errorf("重置任务步骤失败: %v", err)
@@ -345,22 +367,22 @@ func (h *ChainTaskHandler) RunSingleTaskStep(videoID, stepName string) error {
 
 	// 创建单个任务的链
 	chain := manager.NewTaskChain()
-	task, err := h.buildSingleTaskStep(stepName, stateManager)
-	if err != nil {
-		return err
-	}
-
-	if task == nil {
-		return fmt.Errorf("任务步骤未创建: %s", stepName)
-	}
-
 	// 添加任务到链
 	chain.AddTask(task)
 
 	h.App.Logger.Infof("开始执行单个任务步骤: %s (VideoID: %s)", stepName, videoID)
 
-	// 执行任务
-	result := chain.Run(false)
+	// 执行任务（捕获 panic 避免步骤滞留 running）
+	result := func() (res map[string]interface{}) {
+		defer func() {
+			if r := recover(); r != nil {
+				res = map[string]interface{}{
+					"error": fmt.Sprintf("任务执行异常: %v", r),
+				}
+			}
+		}()
+		return chain.Run(false)
+	}()
 
 	// 检查执行结果
 	success := true

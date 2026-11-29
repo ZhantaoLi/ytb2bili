@@ -482,6 +482,9 @@ func (h *VideoHandler) batchDeleteVideos(c *gin.Context) {
 // removeVideoFiles 删除视频的本地媒体目录，返回是否删除了目录。
 // 数据布局为 {FileUpDir}/{YYYY-MM-DD}/{videoID}/，日期目录不确定，用 glob 匹配所有日期目录。
 func (h *VideoHandler) removeVideoFiles(videoID string) (bool, error) {
+	if !isSafeVideoID(videoID) {
+		return false, fmt.Errorf("invalid video ID: %q", videoID)
+	}
 	baseDir := h.App.Config.FileUpDir
 	pattern := filepath.Join(baseDir, "*", videoID)
 
@@ -493,6 +496,9 @@ func (h *VideoHandler) removeVideoFiles(videoID string) (bool, error) {
 	removedAny := false
 	var firstErr error
 	for _, dir := range matches {
+		if !isPathInsideDirectory(baseDir, dir) {
+			continue
+		}
 		info, statErr := os.Stat(dir)
 		if statErr != nil || !info.IsDir() {
 			continue
@@ -609,6 +615,9 @@ func (h *VideoHandler) getVideoCoverImage(videoID string) string {
 
 // getVideoDirectory 获取视频文件目录
 func (h *VideoHandler) getVideoDirectory(videoID string) string {
+	if !isSafeVideoID(videoID) {
+		return ""
+	}
 	// 根据配置获取文件上传目录
 	baseDir := h.App.Config.FileUpDir
 
@@ -617,6 +626,9 @@ func (h *VideoHandler) getVideoDirectory(videoID string) string {
 	if err == nil {
 		for i := len(matches) - 1; i >= 0; i-- {
 			dir := matches[i]
+			if !isPathInsideDirectory(baseDir, dir) {
+				continue
+			}
 			if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() {
 				return dir
 			}
@@ -671,6 +683,13 @@ func (h *VideoHandler) listVideoFiles(dirPattern string) []map[string]interface{
 func (h *VideoHandler) serveVideoFile(c *gin.Context) {
 	videoID := c.Param("id")
 	filename := c.Param("filename")
+	if !isSafeVideoID(videoID) {
+		c.JSON(http.StatusBadRequest, VideoListResponse{
+			Code:    400,
+			Message: "invalid video id",
+		})
+		return
+	}
 	if !isSafeVideoFilename(filename) {
 		c.JSON(http.StatusBadRequest, VideoListResponse{
 			Code:    400,
@@ -680,6 +699,13 @@ func (h *VideoHandler) serveVideoFile(c *gin.Context) {
 	}
 
 	videoDir := h.getVideoDirectory(videoID)
+	if videoDir == "" || strings.ContainsAny(videoDir, "*?[") {
+		c.JSON(http.StatusNotFound, VideoListResponse{
+			Code:    404,
+			Message: "file not found",
+		})
+		return
+	}
 	targetPath := filepath.Join(videoDir, filename)
 	if !isPathInsideDirectory(videoDir, targetPath) {
 		c.JSON(http.StatusBadRequest, VideoListResponse{
@@ -703,6 +729,14 @@ func (h *VideoHandler) serveVideoFile(c *gin.Context) {
 
 func (h *VideoHandler) fileDownloadPath(videoID, filename string) string {
 	return fmt.Sprintf("/api/v1/videos/%s/files/%s", videoID, filename)
+}
+
+func isSafeVideoID(videoID string) bool {
+	return videoID != "" &&
+		videoID == filepath.Base(videoID) &&
+		!strings.ContainsAny(videoID, `/\*?[]`) &&
+		videoID != "." &&
+		videoID != ".."
 }
 
 func isSafeVideoFilename(filename string) bool {
@@ -813,6 +847,12 @@ func (h *VideoHandler) manualUploadVideo(c *gin.Context) {
 
 	// 异步执行上传任务
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				h.App.Logger.Errorf("手动上传视频发生异常: %v", r)
+				_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "299")
+			}
+		}()
 		if err := h.UploadScheduler.ExecuteManualUpload(savedVideo.VideoID, "video"); err != nil {
 			h.App.Logger.Errorf("手动上传视频失败: %v", err)
 			// 上传失败，更新状态为 299
@@ -907,6 +947,12 @@ func (h *VideoHandler) manualUploadSubtitle(c *gin.Context) {
 
 	// 异步执行上传字幕任务
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				h.App.Logger.Errorf("手动上传字幕发生异常: %v", r)
+				_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "399")
+			}
+		}()
 		if err := h.UploadScheduler.ExecuteManualUpload(savedVideo.VideoID, "subtitle"); err != nil {
 			h.App.Logger.Errorf("手动上传字幕失败: %v", err)
 			// 上传失败，更新状态为 399

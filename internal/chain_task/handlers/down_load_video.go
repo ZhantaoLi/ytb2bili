@@ -340,7 +340,7 @@ func (t *DownloadVideo) buildDownloadCommand(ytdlpPath, videoURL string, useProx
 		t.App.Logger.Info("🌐 不使用代理")
 	}
 
-	return append(command, videoURL)
+	return append(command, "--", videoURL)
 }
 
 func (t *DownloadVideo) runDownloadCommand(command []string) ([]string, error) {
@@ -405,15 +405,16 @@ func runCommandWithTimeout(command []string, workDir string, timeout time.Durati
 		}
 	}()
 
+	// 先等待 stdout/stderr 管道读完再调用 Wait，避免与 Wait 关闭管道竞态或丢失末尾 stderr
+	outputWG.Wait()
+
 	// 等待命令完成
 	if err := cmd.Wait(); err != nil {
-		outputWG.Wait()
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return stderrLines, fmt.Errorf("command timed out after %s", timeout)
 		}
 		return stderrLines, err
 	}
-	outputWG.Wait()
 
 	return stderrLines, nil
 }
@@ -636,11 +637,16 @@ func (t *DownloadVideo) runMetadataCommand(ytdlpPath, videoURL string, useProxy 
 		t.App.Logger.Debugf("📡 使用代理获取元数据: %s", t.App.Config.ProxyConfig.ProxyHost)
 	}
 
-	args = append(args, videoURL)
+	args = append(args, "--", videoURL)
 	t.App.Logger.Debugf("🔐 元数据认证方式: %s", authAttempt.label)
-	cmd := exec.Command(ytdlpPath, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ytdlpPath, args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("获取元数据超时")
+		}
 		return nil, fmt.Errorf("获取元数据失败: %v: %s", err, strings.TrimSpace(string(output)))
 	}
 	return output, nil

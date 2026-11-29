@@ -1,12 +1,15 @@
 package handlers
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/base"
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/manager"
@@ -44,17 +47,39 @@ func (t *UploadToBilibili) fetchAndSaveMetadata(videoID string) error {
 		ytdlpPath,
 		"--dump-json",
 		"--no-download",
-		videoURL,
 	}
 
-	// 添加 cookies 支持
-	configDir := filepath.Dir(t.App.Config.Path)
-	cookiesPath := filepath.Join(configDir, "cookies.txt")
-	// 如果配置文件目录下的 cookies.txt 不存在，尝试当前目录
-	if _, err := os.Stat(cookiesPath); err != nil {
-		cookiesPath = "cookies.txt"
+	// 添加 cookies 支持（优先 data/cookies/cookies_*.txt，再回退到配置目录/当前目录 cookies.txt）
+	cookiesPath := ""
+	if t.App.Config != nil && t.App.Config.DataPath != "" {
+		cookiesDir := filepath.Join(t.App.Config.DataPath, "cookies")
+		if entries, err := os.ReadDir(cookiesDir); err == nil {
+			var latestTime int64
+			for _, entry := range entries {
+				if entry.IsDir() {
+					continue
+				}
+				name := entry.Name()
+				if !strings.HasPrefix(name, "cookies_") || !strings.HasSuffix(name, ".txt") {
+					continue
+				}
+				if info, infoErr := entry.Info(); infoErr == nil && info.ModTime().Unix() > latestTime {
+					latestTime = info.ModTime().Unix()
+					cookiesPath = filepath.Join(cookiesDir, name)
+				}
+			}
+		}
 	}
-	if _, err := os.Stat(cookiesPath); err == nil {
+	if cookiesPath == "" {
+		configDir := filepath.Dir(t.App.Config.Path)
+		candidate := filepath.Join(configDir, "cookies.txt")
+		if _, err := os.Stat(candidate); err == nil {
+			cookiesPath = candidate
+		} else if _, err := os.Stat("cookies.txt"); err == nil {
+			cookiesPath = "cookies.txt"
+		}
+	}
+	if cookiesPath != "" {
 		absPath, _ := filepath.Abs(cookiesPath)
 		command = append(command, "--cookies", absPath)
 	}
@@ -63,11 +88,17 @@ func (t *UploadToBilibili) fetchAndSaveMetadata(videoID string) error {
 	if t.App.Config != nil && t.App.Config.ProxyConfig != nil && t.App.Config.ProxyConfig.UseProxy && t.App.Config.ProxyConfig.ProxyHost != "" {
 		command = append(command, "--proxy", t.App.Config.ProxyConfig.ProxyHost)
 	}
+	command = append(command, "--", videoURL)
 
-	// 3. 执行命令
-	cmd := exec.Command(command[0], command[1:]...)
+	// 3. 执行命令（带超时控制）
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	output, err := cmd.Output()
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("执行 yt-dlp 获取元数据超时")
+		}
 		return fmt.Errorf("执行 yt-dlp 失败: %v", err)
 	}
 

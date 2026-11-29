@@ -22,4 +22,12 @@ func TestSafeUploadTempPathAllowsPlainFilename(t *testing.T) {
 	if path == tmpDir {
 		t.Fatal("safeUploadTempPath() returned directory path, want file path")
 	}
+
+	second, err := safeUploadTempPath(tmpDir, "cover.png")
+	if err != nil {
+		t.Fatalf("second safeUploadTempPath() error = %v", err)
+	}
+	if second == path {
+		t.Fatalf("safeUploadTempPath() returned duplicate path %q for concurrent uploads", second)
+	}
 }

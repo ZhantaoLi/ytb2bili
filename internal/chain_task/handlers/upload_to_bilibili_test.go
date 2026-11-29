@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ import (
 	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
 	"github.com/difyz9/bilibili-go-sdk/bilibili"
 	"go.uber.org/zap"
-	"gorm.io/driver/sqlite"
+	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -30,7 +31,11 @@ func TestMain(m *testing.M) {
 
 func TestFetchAndSaveMetadataParsesYtDlpWarnings(t *testing.T) {
 	tmpDir := t.TempDir()
-	fakeYtDlp := filepath.Join(tmpDir, "yt-dlp.exe")
+	binaryName := "yt-dlp"
+	if runtime.GOOS == "windows" {
+		binaryName = "yt-dlp.exe"
+	}
+	fakeYtDlp := filepath.Join(tmpDir, binaryName)
 	testBinary, err := os.ReadFile(os.Args[0])
 	if err != nil {
 		t.Fatalf("read test binary: %v", err)
@@ -40,7 +45,7 @@ func TestFetchAndSaveMetadataParsesYtDlpWarnings(t *testing.T) {
 	}
 	t.Setenv("YTB2BILI_FAKE_YTDLP_METADATA", "1")
 
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}

@@ -184,3 +184,30 @@ func TestSaveConfigWritesOwnerOnlyPermissions(t *testing.T) {
 		t.Fatalf("saved config permissions = %o, want %o", got, want)
 	}
 }
+
+func TestDockerExampleConfigLoadsWithValidMySQLFields(t *testing.T) {
+	_, currentFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("failed to resolve current test file")
+	}
+	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(currentFile), "..", "..", ".."))
+	configPath := filepath.Join(repoRoot, "docker", "config.toml.example")
+
+	config, err := LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig(docker/config.toml.example) returned error: %v", err)
+	}
+
+	if config.Listen != ":8096" {
+		t.Fatalf("Listen = %q, want :8096", config.Listen)
+	}
+	if config.Database.Type != "mysql" {
+		t.Fatalf("Database.Type = %q, want mysql", config.Database.Type)
+	}
+	if config.Database.Host != "mysql" || config.Database.Username != "ytb2bili" || config.Database.Database != "bili_up" {
+		t.Fatalf("unexpected MySQL config: %+v", config.Database)
+	}
+	if config.FileUpDir != "/app/downloads" || config.DataPath != "/app/data" {
+		t.Fatalf("unexpected paths: fileUpDir=%q data_path=%q", config.FileUpDir, config.DataPath)
+	}
+}

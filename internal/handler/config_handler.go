@@ -48,7 +48,7 @@ func (h *ConfigHandler) getAutoUploadConfig(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
 		"message": "success",
-		"data":    AutoUploadConfigResponse{Enabled: h.App.Config.AutoUpload},
+		"data":    AutoUploadConfigResponse{Enabled: h.App.Config.IsAutoUpload()},
 	})
 }
 
@@ -63,9 +63,17 @@ func (h *ConfigHandler) updateAutoUploadConfig(c *gin.Context) {
 		return
 	}
 
+	h.App.Config.Lock()
+	prev := h.App.Config.AutoUpload
 	h.App.Config.AutoUpload = *req.Enabled
+	err := types.SaveConfigLocked(h.App.Config)
+	if err != nil {
+		h.App.Config.AutoUpload = prev
+	}
+	enabled := h.App.Config.AutoUpload
+	h.App.Config.Unlock()
 
-	if err := types.SaveConfig(h.App.Config); err != nil {
+	if err != nil {
 		h.App.Logger.Errorf("保存自动上传配置失败: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
@@ -74,11 +82,11 @@ func (h *ConfigHandler) updateAutoUploadConfig(c *gin.Context) {
 		return
 	}
 
-	h.App.Logger.Infof("✅ 自动上传开关已更新为: %v（已热生效）", h.App.Config.AutoUpload)
+	h.App.Logger.Infof("✅ 自动上传开关已更新为: %v（已热生效）", enabled)
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
 		"message": "success",
-		"data":    AutoUploadConfigResponse{Enabled: h.App.Config.AutoUpload},
+		"data":    AutoUploadConfigResponse{Enabled: enabled},
 	})
 }
 
@@ -116,8 +124,15 @@ type ProxyConfigResponse struct {
 
 // getDeepSeekConfig 获取DeepSeek配置
 func (h *ConfigHandler) getDeepSeekConfig(c *gin.Context) {
-	config := h.App.Config.DeepSeekTransConfig
-	if config == nil {
+	h.App.Config.RLock()
+	var cfgCopy types.DeepSeekTransConfig
+	hasConfig := h.App.Config.DeepSeekTransConfig != nil
+	if hasConfig {
+		cfgCopy = *h.App.Config.DeepSeekTransConfig
+	}
+	h.App.Config.RUnlock()
+
+	if !hasConfig {
 		c.JSON(http.StatusOK, gin.H{
 			"code":    200,
 			"message": "success",
@@ -133,26 +148,16 @@ func (h *ConfigHandler) getDeepSeekConfig(c *gin.Context) {
 		return
 	}
 
-	// 隐藏完整的API Key，只显示前几位和后几位
-	apiKeyMasked := ""
-	if config.ApiKey != "" {
-		if len(config.ApiKey) > 10 {
-			apiKeyMasked = config.ApiKey[:6] + "..." + config.ApiKey[len(config.ApiKey)-4:]
-		} else {
-			apiKeyMasked = "***"
-		}
-	}
-
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
 		"message": "success",
 		"data": DeepSeekConfigResponse{
-			Enabled:   config.Enabled,
-			ApiKey:    apiKeyMasked,
-			Model:     config.Model,
-			Endpoint:  config.Endpoint,
-			Timeout:   config.Timeout,
-			MaxTokens: config.MaxTokens,
+			Enabled:   cfgCopy.Enabled,
+			ApiKey:    maskApiKey(cfgCopy.ApiKey),
+			Model:     cfgCopy.Model,
+			Endpoint:  cfgCopy.Endpoint,
+			Timeout:   cfgCopy.Timeout,
+			MaxTokens: cfgCopy.MaxTokens,
 		},
 	})
 }
@@ -168,6 +173,7 @@ func (h *ConfigHandler) updateDeepSeekConfig(c *gin.Context) {
 		return
 	}
 
+	h.App.Config.Lock()
 	// 确保配置对象存在
 	if h.App.Config.DeepSeekTransConfig == nil {
 		h.App.Config.DeepSeekTransConfig = &types.DeepSeekTransConfig{
@@ -180,6 +186,7 @@ func (h *ConfigHandler) updateDeepSeekConfig(c *gin.Context) {
 		}
 	}
 
+	prev := *h.App.Config.DeepSeekTransConfig
 	config := h.App.Config.DeepSeekTransConfig
 
 	// 更新配置字段（只更新提供的字段）
@@ -213,8 +220,15 @@ func (h *ConfigHandler) updateDeepSeekConfig(c *gin.Context) {
 		h.App.Logger.Infof("Updated DeepSeek max_tokens: %d", config.MaxTokens)
 	}
 
-	// 保存配置到文件
-	if err := types.SaveConfig(h.App.Config); err != nil {
+	// 保存配置到文件，失败则回滚内存状态
+	err := types.SaveConfigLocked(h.App.Config)
+	if err != nil {
+		*config = prev
+	}
+	snapshot := *config
+	h.App.Config.Unlock()
+
+	if err != nil {
 		h.App.Logger.Errorf("Failed to save config: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
@@ -223,8 +237,6 @@ func (h *ConfigHandler) updateDeepSeekConfig(c *gin.Context) {
 		return
 	}
 
-	// 实时更新应用服务器的配置（不需要重启）
-	h.App.Config.DeepSeekTransConfig = config
 	h.App.Logger.Info("✅ DeepSeek configuration updated and applied successfully (no restart required)")
 
 	// 返回成功响应
@@ -232,21 +244,27 @@ func (h *ConfigHandler) updateDeepSeekConfig(c *gin.Context) {
 		"code":    200,
 		"message": "Configuration updated and applied successfully (no restart required)",
 		"data": DeepSeekConfigResponse{
-			Enabled:   config.Enabled,
-			ApiKey:    maskApiKey(config.ApiKey),
-			Model:     config.Model,
-			Endpoint:  config.Endpoint,
-			Timeout:   config.Timeout,
-			MaxTokens: config.MaxTokens,
+			Enabled:   snapshot.Enabled,
+			ApiKey:    maskApiKey(snapshot.ApiKey),
+			Model:     snapshot.Model,
+			Endpoint:  snapshot.Endpoint,
+			Timeout:   snapshot.Timeout,
+			MaxTokens: snapshot.MaxTokens,
 		},
 	})
 }
 
 // getProxyConfig 获取代理配置
 func (h *ConfigHandler) getProxyConfig(c *gin.Context) {
-	// 检查配置中是否有代理配置
-	proxyConfig := h.App.Config.ProxyConfig
-	if proxyConfig == nil {
+	h.App.Config.RLock()
+	var proxyCopy types.ProxyConfig
+	hasProxy := h.App.Config.ProxyConfig != nil
+	if hasProxy {
+		proxyCopy = *h.App.Config.ProxyConfig
+	}
+	h.App.Config.RUnlock()
+
+	if !hasProxy {
 		c.JSON(http.StatusOK, gin.H{
 			"code":    200,
 			"message": "success",
@@ -262,8 +280,8 @@ func (h *ConfigHandler) getProxyConfig(c *gin.Context) {
 		"code":    200,
 		"message": "success",
 		"data": ProxyConfigResponse{
-			UseProxy:  proxyConfig.UseProxy,
-			ProxyHost: proxyConfig.ProxyHost,
+			UseProxy:  proxyCopy.UseProxy,
+			ProxyHost: proxyCopy.ProxyHost,
 		},
 	})
 }
@@ -279,6 +297,7 @@ func (h *ConfigHandler) updateProxyConfig(c *gin.Context) {
 		return
 	}
 
+	h.App.Config.Lock()
 	// 确保配置对象存在
 	if h.App.Config.ProxyConfig == nil {
 		h.App.Config.ProxyConfig = &types.ProxyConfig{
@@ -287,6 +306,7 @@ func (h *ConfigHandler) updateProxyConfig(c *gin.Context) {
 		}
 	}
 
+	prev := *h.App.Config.ProxyConfig
 	config := h.App.Config.ProxyConfig
 
 	// 更新配置字段（只更新提供的字段）
@@ -300,8 +320,15 @@ func (h *ConfigHandler) updateProxyConfig(c *gin.Context) {
 		h.App.Logger.Infof("Updated proxy host: %s", config.ProxyHost)
 	}
 
-	// 保存配置到文件
-	if err := types.SaveConfig(h.App.Config); err != nil {
+	// 保存配置到文件，失败则回滚内存状态
+	err := types.SaveConfigLocked(h.App.Config)
+	if err != nil {
+		*config = prev
+	}
+	snapshot := *config
+	h.App.Config.Unlock()
+
+	if err != nil {
 		h.App.Logger.Errorf("Failed to save config: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
@@ -310,8 +337,6 @@ func (h *ConfigHandler) updateProxyConfig(c *gin.Context) {
 		return
 	}
 
-	// 实时更新应用服务器的配置（不需要重启）
-	h.App.Config.ProxyConfig = config
 	h.App.Logger.Info("✅ Proxy configuration updated and applied successfully (no restart required)")
 
 	// 返回成功响应
@@ -319,8 +344,8 @@ func (h *ConfigHandler) updateProxyConfig(c *gin.Context) {
 		"code":    200,
 		"message": "Configuration updated and applied successfully (no restart required)",
 		"data": ProxyConfigResponse{
-			UseProxy:  config.UseProxy,
-			ProxyHost: config.ProxyHost,
+			UseProxy:  snapshot.UseProxy,
+			ProxyHost: snapshot.ProxyHost,
 		},
 	})
 }
