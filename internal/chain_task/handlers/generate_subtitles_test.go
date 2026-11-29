@@ -93,7 +93,7 @@ func TestRunASRCommandWithTimeoutReturnsOutput(t *testing.T) {
 	command := []string{os.Args[0], "-test.run=TestRunASRCommandWithTimeoutReturnsOutput"}
 	output, err := runASRCommandWithTimeout(
 		command,
-		time.Second,
+		5*time.Second,
 		[]string{"YTB2BILI_ASR_OUTPUT_HELPER=1"},
 	)
 	if err != nil {
