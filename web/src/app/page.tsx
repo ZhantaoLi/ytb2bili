@@ -1,5 +1,6 @@
 "use client";
 
+import Link from 'next/link';
 import { getApiBaseUrl, apiFetch } from '@/lib/api';
 import { Plus, Youtube, Video, AlertCircle, CheckCircle, Upload, ListChecks, Clock, Settings, Link2, Twitter, LinkIcon, DownloadCloud, Lightbulb } from 'lucide-react';
 import { useState, useRef } from 'react';
@@ -190,7 +191,7 @@ export default function HomePage() {
   return (
       <div className="max-w-5xl mx-auto space-y-4 md:space-y-8 px-4 md:px-0">
         {/* 主要功能区域 - Segment 切换面板 */}
-        <div className="bg-gradient-to-br from-white dark:from-[#131722]/90 to-blue-50/30 dark:to-[#0f111a]/80 backdrop-blur-xl rounded-2xl shadow-xl dark:shadow-[0_8px_30px_rgb(0,0,0,0.4)] overflow-hidden border border-blue-100/50 dark:border-zinc-800">
+        <div className="bg-gradient-to-br from-white dark:from-zinc-900/90 to-blue-50/30 dark:to-zinc-950/80 backdrop-blur-xl rounded-2xl shadow-xl dark:shadow-[0_8px_30px_rgb(0,0,0,0.4)] overflow-hidden border border-blue-100/50 dark:border-zinc-800">
           {/* Segment Control 标题栏 */}
           <div className="relative">
             {/* 装饰性渐变背景 */}
@@ -204,8 +205,8 @@ export default function HomePage() {
                     onClick={() => setActiveTab('url')}
                     className={`px-4 md:px-6 py-2 md:py-2.5 rounded-md font-semibold transition-all ${
                       activeTab === 'url'
-                        ? 'bg-white dark:bg-zinc-900 dark:bg-zinc-900 text-blue-600 dark:text-blue-400 shadow-sm'
-                        : 'text-gray-600 dark:text-gray-400 dark:text-gray-300 hover:text-gray-900 dark:text-white dark:hover:text-white'
+                        ? 'bg-white dark:bg-zinc-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
                     }`}
                   >
                     <div className="flex items-center space-x-2">
@@ -217,8 +218,8 @@ export default function HomePage() {
                     onClick={() => setActiveTab('upload')}
                     className={`px-4 md:px-6 py-2 md:py-2.5 rounded-md font-semibold transition-all ${
                       activeTab === 'upload'
-                        ? 'bg-white dark:bg-zinc-900 dark:bg-zinc-900 text-blue-600 dark:text-blue-400 shadow-sm'
-                        : 'text-gray-600 dark:text-gray-400 dark:text-gray-300 hover:text-gray-900 dark:text-white dark:hover:text-white'
+                        ? 'bg-white dark:bg-zinc-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
                     }`}
                   >
                     <div className="flex items-center space-x-2">
@@ -301,7 +302,7 @@ export default function HomePage() {
                 </div>
 
                 {/* 支持的平台展示 */}
-                <div className="max-w-3xl mx-auto bg-gradient-to-br from-blue-50 dark:from-[#131722]/80 to-indigo-50 dark:to-[#0f111a]/60 border-2 border-blue-100 dark:border-zinc-800/80 rounded-xl p-6 shadow-md backdrop-blur-lg">
+                <div className="max-w-3xl mx-auto bg-gradient-to-br from-blue-50 dark:from-zinc-900/80 to-indigo-50 dark:to-zinc-950/70 border-2 border-blue-100 dark:border-zinc-800/80 rounded-xl p-6 shadow-md backdrop-blur-lg">
                   <h4 className="text-sm font-bold text-gray-900 dark:text-white mb-4 flex items-center">
                     <div className="w-1.5 h-5 bg-gradient-to-b from-blue-500 to-indigo-500 rounded-full mr-2"></div>
                     支持的平台
@@ -457,7 +458,7 @@ export default function HomePage() {
         </div>
 
         {/* 支持的平台说明 */}
-        <div className="bg-gradient-to-br from-blue-50 dark:from-[#131722]/80 via-indigo-50 dark:via-[#131722]/60 to-purple-50 dark:to-[#0f111a]/80 rounded-2xl border-2 border-blue-200/50 dark:border-zinc-800/80 p-8 shadow-xl backdrop-blur-lg">
+        <div className="bg-gradient-to-br from-blue-50 dark:from-zinc-900/80 via-indigo-50 dark:via-zinc-900/60 to-purple-50 dark:to-zinc-950/80 rounded-2xl border-2 border-blue-200/50 dark:border-zinc-800/80 p-8 shadow-xl backdrop-blur-lg">
           <h3 className="text-lg md:text-xl font-bold text-gray-900 dark:text-white mb-6 flex items-center">
             <div className="flex items-center justify-center w-10 h-10 bg-gradient-to-br from-blue-500 to-indigo-600 rounded-xl mr-3 shadow-lg shadow-blue-500/30">
               <Lightbulb className="w-5 h-5 text-white" />
@@ -499,7 +500,7 @@ export default function HomePage() {
             管理功能
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <a
+            <Link
               href="/dashboard"
               className="group flex items-center justify-start px-5 py-4 bg-gradient-to-br from-blue-50 to-blue-100/50 dark:from-white/[0.03] dark:to-white/[0.01] text-blue-700 dark:text-gray-200 rounded-2xl hover:from-blue-100 hover:to-blue-200 dark:hover:from-white/[0.08] dark:hover:to-white/[0.03] transition-all duration-300 shadow-sm dark:shadow-none hover:shadow-xl dark:hover:shadow-[0_0_20px_rgba(59,130,246,0.15)] transform hover:-translate-y-1 border border-blue-200 dark:border-zinc-800/80 dark:hover:border-blue-500/30 backdrop-blur-md"
             >
@@ -507,8 +508,8 @@ export default function HomePage() {
                 <ListChecks className="w-5 h-5 text-blue-600 dark:text-blue-400" />
               </div>
               <span className="font-semibold tracking-wide">任务队列</span>
-            </a>
-            <a
+            </Link>
+            <Link
               href="/schedule"
               className="group flex items-center justify-start px-5 py-4 bg-gradient-to-br from-green-50 to-green-100/50 dark:from-white/[0.03] dark:to-white/[0.01] text-green-700 dark:text-gray-200 rounded-2xl hover:from-green-100 hover:to-green-200 dark:hover:from-white/[0.08] dark:hover:to-white/[0.03] transition-all duration-300 shadow-sm dark:shadow-none hover:shadow-xl dark:hover:shadow-[0_0_20px_rgba(34,197,94,0.15)] transform hover:-translate-y-1 border border-green-200 dark:border-zinc-800/80 dark:hover:border-green-500/30 backdrop-blur-md"
             >
@@ -516,8 +517,8 @@ export default function HomePage() {
                 <Clock className="w-5 h-5 text-green-600 dark:text-green-400" />
               </div>
               <span className="font-semibold tracking-wide">定时上传</span>
-            </a>
-            <a
+            </Link>
+            <Link
               href="/accounts"
               className="group flex items-center justify-start px-5 py-4 bg-gradient-to-br from-gray-50 to-gray-100/50 dark:from-white/[0.03] dark:to-white/[0.01] text-gray-700 dark:text-gray-200 rounded-2xl hover:from-gray-100 hover:to-gray-200 dark:hover:from-white/[0.08] dark:hover:to-white/[0.03] transition-all duration-300 shadow-sm dark:shadow-none hover:shadow-xl dark:hover:shadow-[0_0_20px_rgba(156,163,175,0.15)] transform hover:-translate-y-1 border border-gray-200 dark:border-zinc-800/80 dark:hover:border-gray-500/30 backdrop-blur-md"
             >
@@ -525,8 +526,8 @@ export default function HomePage() {
                 <Link2 className="w-5 h-5 text-gray-600 dark:text-gray-400" />
               </div>
               <span className="font-semibold tracking-wide">账号绑定</span>
-            </a>
-            <a
+            </Link>
+            <Link
               href="/settings"
               className="group flex items-center justify-start px-5 py-4 bg-gradient-to-br from-purple-50 to-purple-100/50 dark:from-white/[0.03] dark:to-white/[0.01] text-purple-700 dark:text-gray-200 rounded-2xl hover:from-purple-100 hover:to-purple-200 dark:hover:from-white/[0.08] dark:hover:to-white/[0.03] transition-all duration-300 shadow-sm dark:shadow-none hover:shadow-xl dark:hover:shadow-[0_0_20px_rgba(168,85,247,0.15)] transform hover:-translate-y-1 border border-purple-200 dark:border-zinc-800/80 dark:hover:border-purple-500/30 backdrop-blur-md"
             >
@@ -534,7 +535,7 @@ export default function HomePage() {
                 <Settings className="w-5 h-5 text-purple-600 dark:text-purple-400" />
               </div>
               <span className="font-semibold tracking-wide">系统设置</span>
-            </a>
+            </Link>
           </div>
         </div>
       </div>

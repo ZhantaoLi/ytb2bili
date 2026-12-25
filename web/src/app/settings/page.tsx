@@ -295,15 +295,28 @@ export default function SettingsPage() {
           readEnvelope<BilibiliConfig>(biliRes),
         ]);
 
+      const failed: string[] = [];
       if (autoEnv.code === 200 && autoEnv.data) setAutoUpload(Boolean(autoEnv.data.enabled));
+      else failed.push('自动上传');
       if (whisperEnv.code === 200 && whisperEnv.data) setWhisper(whisperEnv.data);
+      else failed.push('字幕配置');
       if (cookiesEnv.code === 200 && cookiesEnv.data) setCookiesStatus(cookiesEnv.data);
+      else failed.push('YouTube Cookies');
       if (proxyEnv.code === 200 && proxyEnv.data) setProxy(proxyEnv.data);
+      else failed.push('代理设置');
       if (dsEnv.code === 200 && dsEnv.data) setDeepseek(dsEnv.data);
+      else failed.push('DeepSeek');
       if (oaiEnv.code === 200 && oaiEnv.data) setOpenai(oaiEnv.data);
+      else failed.push('OpenAI 兼容');
       if (dlxEnv.code === 200 && dlxEnv.data) setDeeplx(dlxEnv.data);
+      else failed.push('DeepLX');
       if (gemEnv.code === 200 && gemEnv.data) setGemini(gemEnv.data);
+      else failed.push('Gemini');
       if (biliEnv.code === 200 && biliEnv.data) setBilibili(biliEnv.data);
+      else failed.push('B 站默认配置');
+      if (failed.length > 0) {
+        showNotice('error', `部分配置加载失败：${failed.join('、')}`);
+      }
     } catch {
       showNotice('error', '读取配置失败，请检查后端服务状态');
     } finally {
@@ -667,7 +680,7 @@ export default function SettingsPage() {
                 }}
                 className={`inline-flex items-center gap-1.5 whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-medium transition-colors ${
                   active
-                    ? 'bg-zinc-900 text-white dark:bg-white/[0.1] dark:text-white shadow-sm'
+                    ? 'bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200/70 dark:bg-white/[0.1] dark:text-white dark:ring-white/[0.08]'
                     : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/70 dark:hover:bg-white/[0.05]'
                 }`}
               >
@@ -853,7 +866,7 @@ export default function SettingsPage() {
 
               {cookiesStatus?.priority_override && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50/90 dark:border-amber-500/25 dark:bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
-                  注意：检测到 `data/cookies/` 下存在更高优先级的 `cookies_*.txt`，下载时会优先读取该文件，而不是此处保存的 `cookies.txt`。
+                  注意：检测到 <span className="font-mono">data/cookies/</span> 下存在更高优先级的 <span className="font-mono">cookies_*.txt</span>，下载时会优先读取该文件，而不是此处保存的 <span className="font-mono">cookies.txt</span>。
                 </div>
               )}
 

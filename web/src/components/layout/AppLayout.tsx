@@ -22,8 +22,18 @@ interface AppLayoutWithAuthProps extends AppLayoutProps {
   onLogout: () => void;
 }
 
+const NAV_ITEMS = [
+  { href: '/', label: '主页', icon: User },
+  { href: '/dashboard', label: '任务队列', icon: ListChecks },
+  { href: '/schedule', label: '定时上传', icon: Clock },
+  { href: '/accounts', label: '账号绑定', icon: Link2 },
+  { href: '/settings', label: '系统设置', icon: Settings },
+];
+
 export default function AppLayout({ children, user, onLogout }: AppLayoutWithAuthProps) {
   const pathname = usePathname();
+  const normalizedPathname =
+    pathname && pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname || '/';
   const { theme, toggleTheme } = useTheme();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -135,75 +145,24 @@ export default function AppLayout({ children, user, onLogout }: AppLayoutWithAut
               <ul className="space-y-1.5"
                 onClick={() => setMobileMenuOpen(false)} /* 点击导航项后关闭菜单 */
               >
-                <li>
-                  <Link
-                    href="/"
-                    className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left transition-colors ${
-                      pathname === '/'
-                        ? 'bg-zinc-900 text-white dark:bg-white/[0.1] dark:text-white shadow-sm'
-                        : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-white/[0.05]'
-                    }`}
-                  >
-                    <User className="w-4 h-4" />
-                    <span>主页</span>
-                  </Link>
-                </li>
-
-                <li>
-                  <Link
-                    href="/dashboard"
-                    className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left transition-colors ${
-                      pathname === '/dashboard'
-                        ? 'bg-zinc-900 text-white dark:bg-white/[0.1] dark:text-white shadow-sm'
-                        : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-white/[0.05]'
-                    }`}
-                  >
-                    <ListChecks className="w-4 h-4" />
-                    <span>任务队列</span>
-                  </Link>
-                </li>
-
-                <li>
-                  <Link
-                    href="/schedule"
-                    className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left transition-colors ${
-                      pathname === '/schedule'
-                        ? 'bg-zinc-900 text-white dark:bg-white/[0.1] dark:text-white shadow-sm'
-                        : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-white/[0.05]'
-                    }`}
-                  >
-                    <Clock className="w-4 h-4" />
-                    <span>定时上传</span>
-                  </Link>
-                </li>
-
-                <li>
-                  <Link
-                    href="/accounts"
-                    className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left transition-colors ${
-                      pathname === '/accounts'
-                        ? 'bg-zinc-900 text-white dark:bg-white/[0.1] dark:text-white shadow-sm'
-                        : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-white/[0.05]'
-                    }`}
-                  >
-                    <Link2 className="w-4 h-4" />
-                    <span>账号绑定</span>
-                  </Link>
-                </li>
-
-                <li>
-                  <Link
-                    href="/settings"
-                    className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left transition-colors ${
-                      pathname === '/settings'
-                        ? 'bg-zinc-900 text-white dark:bg-white/[0.1] dark:text-white shadow-sm'
-                        : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-white/[0.05]'
-                    }`}
-                  >
-                    <Settings className="w-4 h-4" />
-                    <span>系统设置</span>
-                  </Link>
-                </li>
+                {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+                  const isActive = normalizedPathname === href;
+                  return (
+                    <li key={href}>
+                      <Link
+                        href={href}
+                        className={`w-full flex items-center space-x-3 px-3 py-2.5 rounded-xl text-sm font-medium text-left transition-colors ${
+                          isActive
+                            ? 'bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-200/70 dark:bg-white/[0.1] dark:text-white dark:ring-white/[0.08]'
+                            : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-200/60 dark:hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4" />
+                        <span>{label}</span>
+                      </Link>
+                    </li>
+                  );
+                })}
               </ul>
             </nav>
           </div>

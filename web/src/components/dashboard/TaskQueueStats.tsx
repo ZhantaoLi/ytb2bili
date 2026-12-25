@@ -535,7 +535,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
               <p className="text-sm md:text-base text-gray-700 dark:text-gray-300">
                 此操作将同时删除记录和本地文件，不可恢复。
               </p>
-              <div className="bg-gray-50 dark:bg-[#1C2130] rounded-lg p-3 text-xs md:text-sm text-gray-600 dark:text-gray-400 flex items-center justify-between border border-gray-100 dark:border-white/[0.02]">
+              <div className="bg-gray-50 dark:bg-zinc-800/70 rounded-lg p-3 text-xs md:text-sm text-gray-600 dark:text-gray-400 flex items-center justify-between border border-gray-100 dark:border-white/[0.04]">
                 <span className="truncate mr-2 font-medium">{confirmTarget.title || confirmTarget.video_id}</span>
                 <span className={`shrink-0 text-xs px-2 py-0.5 rounded ${getStatusInfo(confirmTarget.status).color}`}>
                   {getStatusInfo(confirmTarget.status).label}

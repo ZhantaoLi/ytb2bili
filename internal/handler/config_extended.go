@@ -2,7 +2,9 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -211,8 +213,8 @@ func (h *ConfigHandler) activeCookiesFile() (path string, source string, priorit
 			if !strings.HasPrefix(name, "cookies_") || !strings.HasSuffix(name, ".txt") {
 				continue
 			}
-			if info, err := entry.Info(); err == nil && info.ModTime().Unix() > latestTime {
-				latestTime = info.ModTime().Unix()
+			if info, err := entry.Info(); err == nil && info.ModTime().UnixNano() > latestTime {
+				latestTime = info.ModTime().UnixNano()
 				latestFile = filepath.Join(cookiesDir, name)
 			}
 		}
@@ -377,7 +379,13 @@ func normalizeCookiesToNetscape(raw string, now time.Time) (normalized string, c
 				strings.Contains(name, "PSID") {
 				secure = "TRUE"
 			}
-			out = append(out, strings.Join([]string{".youtube.com", "TRUE", "/", secure, exp, name, val}, "\t"))
+			domain := ".youtube.com"
+			includeSubdomains := "TRUE"
+			if strings.HasPrefix(name, "__Host-") {
+				domain = "www.youtube.com"
+				includeSubdomains = "FALSE"
+			}
+			out = append(out, strings.Join([]string{domain, includeSubdomains, "/", secure, exp, name, val}, "\t"))
 			count++
 			if youtubeKeyAuthCookies[name] {
 				authSet[name] = true
@@ -400,7 +408,7 @@ func normalizeCookiesToNetscape(raw string, now time.Time) (normalized string, c
 	return normalized, count, detectedFormat, authNames, nil
 }
 
-func (h *ConfigHandler) getYouTubeCookiesStatus(c *gin.Context) {
+func (h *ConfigHandler) buildYouTubeCookiesStatus() YouTubeCookiesStatusResponse {
 	targetPath := filepath.Join(h.configDir(), "cookies.txt")
 	activePath, source, priorityOverride := h.activeCookiesFile()
 
@@ -432,10 +440,14 @@ func (h *ConfigHandler) getYouTubeCookiesStatus(c *gin.Context) {
 		}
 	}
 
+	return resp
+}
+
+func (h *ConfigHandler) getYouTubeCookiesStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
 		"message": "success",
-		"data":    resp,
+		"data":    h.buildYouTubeCookiesStatus(),
 	})
 }
 
@@ -522,26 +534,12 @@ func (h *ConfigHandler) updateYouTubeCookies(c *gin.Context) {
 	}
 	cleanupTmp = false
 
-	activePath, source, priorityOverride := h.activeCookiesFile()
-	info, _ := os.Stat(targetPath)
-	resp := YouTubeCookiesStatusResponse{
-		Exists:           true,
-		Path:             activePath,
-		TargetPath:       targetPath,
-		Source:           source,
-		Format:           "netscape",
-		CookieCount:      count,
-		HasAuthCookies:   len(authNames) > 0,
-		AuthCookieNames:  authNames,
-		PriorityOverride: priorityOverride,
-	}
-	if info != nil {
-		resp.SizeBytes = info.Size()
-		resp.UpdatedAt = info.ModTime().Format(time.RFC3339)
-	}
+	resp := h.buildYouTubeCookiesStatus()
 
 	msg := "已保存 cookies.txt（立即生效，无需重启）"
-	if detectedFormat == "header" {
+	if resp.PriorityOverride {
+		msg = "已保存 cookies.txt，但 data/cookies/ 下存在更高优先级的 cookies_*.txt"
+	} else if detectedFormat == "header" {
 		msg = "已自动将请求头格式转换为 Netscape 格式并保存为 cookies.txt"
 	}
 	h.App.Logger.Infof("🍪 YouTube cookies.txt updated via Web UI (source_format=%s, count=%d, auth=%v)", detectedFormat, count, len(authNames) > 0)
@@ -563,23 +561,17 @@ func (h *ConfigHandler) deleteYouTubeCookies(c *gin.Context) {
 		return
 	}
 
-	activePath, source, priorityOverride := h.activeCookiesFile()
+	resp := h.buildYouTubeCookiesStatus()
 	msg := "已清除 cookies.txt"
-	if priorityOverride {
+	if resp.PriorityOverride {
 		msg = "已删除 cookies.txt，但 data/cookies/ 下仍存在更高优先级的 cookies 文件"
+	} else if resp.Source == "working_dir" {
+		msg = "已删除配置目录 cookies.txt，但工作目录下仍存在 cookies.txt"
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
 		"message": msg,
-		"data": YouTubeCookiesStatusResponse{
-			Exists:           activePath != "",
-			Path:             activePath,
-			TargetPath:       targetPath,
-			Source:           source,
-			Format:           "none",
-			AuthCookieNames:  []string{},
-			PriorityOverride: priorityOverride,
-		},
+		"data":    resp,
 	})
 }
 
@@ -605,8 +597,8 @@ func validateProxyURL(raw string) error {
 
 func (h *ConfigHandler) testProxyConfig(c *gin.Context) {
 	var req ProxyTestRequest
-	if c.Request.ContentLength > 0 {
-		if err := c.ShouldBindJSON(&req); err != nil {
+	if c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"code":    400,
 				"message": "请求参数错误: " + err.Error(),
