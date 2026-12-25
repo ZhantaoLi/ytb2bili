@@ -518,15 +518,6 @@ export default function HomePage() {
               <span className="font-semibold tracking-wide">定时上传</span>
             </a>
             <a
-              href="/settings"
-              className="group flex items-center justify-start px-5 py-4 bg-gradient-to-br from-purple-50 to-purple-100/50 dark:from-white/[0.03] dark:to-white/[0.01] text-purple-700 dark:text-gray-200 rounded-2xl hover:from-purple-100 hover:to-purple-200 dark:hover:from-white/[0.08] dark:hover:to-white/[0.03] transition-all duration-300 shadow-sm dark:shadow-none hover:shadow-xl dark:hover:shadow-[0_0_20px_rgba(168,85,247,0.15)] transform hover:-translate-y-1 border border-purple-200 dark:border-zinc-800/80 dark:hover:border-purple-500/30 backdrop-blur-md"
-            >
-              <div className="w-10 h-10 rounded-xl bg-white dark:bg-purple-500/10 shadow-sm border border-purple-100 dark:border-purple-500/20 flex items-center justify-center mr-3 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300">
-                <Settings className="w-5 h-5 text-purple-600 dark:text-purple-400" />
-              </div>
-              <span className="font-semibold tracking-wide">系统设置</span>
-            </a>
-            <a
               href="/accounts"
               className="group flex items-center justify-start px-5 py-4 bg-gradient-to-br from-gray-50 to-gray-100/50 dark:from-white/[0.03] dark:to-white/[0.01] text-gray-700 dark:text-gray-200 rounded-2xl hover:from-gray-100 hover:to-gray-200 dark:hover:from-white/[0.08] dark:hover:to-white/[0.03] transition-all duration-300 shadow-sm dark:shadow-none hover:shadow-xl dark:hover:shadow-[0_0_20px_rgba(156,163,175,0.15)] transform hover:-translate-y-1 border border-gray-200 dark:border-zinc-800/80 dark:hover:border-gray-500/30 backdrop-blur-md"
             >
@@ -534,6 +525,15 @@ export default function HomePage() {
                 <Link2 className="w-5 h-5 text-gray-600 dark:text-gray-400" />
               </div>
               <span className="font-semibold tracking-wide">账号绑定</span>
+            </a>
+            <a
+              href="/settings"
+              className="group flex items-center justify-start px-5 py-4 bg-gradient-to-br from-purple-50 to-purple-100/50 dark:from-white/[0.03] dark:to-white/[0.01] text-purple-700 dark:text-gray-200 rounded-2xl hover:from-purple-100 hover:to-purple-200 dark:hover:from-white/[0.08] dark:hover:to-white/[0.03] transition-all duration-300 shadow-sm dark:shadow-none hover:shadow-xl dark:hover:shadow-[0_0_20px_rgba(168,85,247,0.15)] transform hover:-translate-y-1 border border-purple-200 dark:border-zinc-800/80 dark:hover:border-purple-500/30 backdrop-blur-md"
+            >
+              <div className="w-10 h-10 rounded-xl bg-white dark:bg-purple-500/10 shadow-sm border border-purple-100 dark:border-purple-500/20 flex items-center justify-center mr-3 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300">
+                <Settings className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+              </div>
+              <span className="font-semibold tracking-wide">系统设置</span>
             </a>
           </div>
         </div>

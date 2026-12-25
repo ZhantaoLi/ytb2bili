@@ -201,7 +201,7 @@ export default function AppLayout({ children, user, onLogout }: AppLayoutWithAut
                     }`}
                   >
                     <Settings className="w-4 h-4" />
-                    <span>设置</span>
+                    <span>系统设置</span>
                   </Link>
                 </li>
               </ul>
