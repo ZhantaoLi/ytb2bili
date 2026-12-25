@@ -359,7 +359,10 @@ export default function SettingsPage() {
     try {
       const res = await apiFetch('/config/whisper', {
         method: 'PUT',
-        body: JSON.stringify(whisper),
+        body: JSON.stringify({
+          enabled: whisper.enabled,
+          language: whisper.language,
+        }),
       });
       const env = await readEnvelope<WhisperConfig>(res);
       if (!res.ok || env.code !== 200 || !env.data) {
@@ -590,7 +593,6 @@ export default function SettingsPage() {
         max_tokens: Number(gemini.max_tokens) || 8000,
         use_for_metadata: gemini.use_for_metadata,
         analyze_video: gemini.analyze_video,
-        video_sample_frames: Math.max(0, Number(gemini.video_sample_frames) || 0),
       };
       if (clearGeminiKey) {
         payload.api_key = '';
@@ -624,9 +626,18 @@ export default function SettingsPage() {
       const res = await apiFetch('/config/bilibili', {
         method: 'PUT',
         body: JSON.stringify({
-          ...bilibili,
+          copyright: bilibili.copyright,
+          source: bilibili.source,
+          no_reprint: bilibili.no_reprint,
+          custom_title_template: bilibili.custom_title_template,
+          custom_desc_template: bilibili.custom_desc_template,
           tid: Number(bilibili.tid) || 122,
+          dynamic: bilibili.dynamic,
+          open_elec: bilibili.open_elec,
           selection_reserve: Number(bilibili.selection_reserve) || 0,
+          up_selection_reply: bilibili.up_selection_reply,
+          up_close_reply: bilibili.up_close_reply,
+          up_close_reward: bilibili.up_close_reward,
         }),
       });
       const env = await readEnvelope<BilibiliConfig>(res);
@@ -758,27 +769,15 @@ export default function SettingsPage() {
                     onChange={(v) => setWhisper((s) => ({ ...s, enabled: v }))}
                   />
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">默认语言</label>
-                    <input
-                      type="text"
-                      value={whisper.language}
-                      onChange={(e) => setWhisper((s) => ({ ...s, language: e.target.value }))}
-                      className="w-full rounded-lg px-3 py-2 text-sm form-input"
-                      placeholder="en"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">线程数（0 为自动）</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={whisper.threads}
-                      onChange={(e) => setWhisper((s) => ({ ...s, threads: Number(e.target.value) || 0 }))}
-                      className="w-full rounded-lg px-3 py-2 text-sm form-input"
-                    />
-                  </div>
+                <div className="max-w-sm">
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">默认语言</label>
+                  <input
+                    type="text"
+                    value={whisper.language}
+                    onChange={(e) => setWhisper((s) => ({ ...s, language: e.target.value }))}
+                    className="w-full rounded-lg px-3 py-2 text-sm form-input"
+                    placeholder="en"
+                  />
                 </div>
                 <div className="flex justify-end">
                   <button
@@ -1407,8 +1406,6 @@ export default function SettingsPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {[
                   { label: '禁止转载', checked: bilibili.no_reprint === 1, onChange: (v: boolean) => setBilibili((s) => ({ ...s, no_reprint: v ? 1 : 0 })) },
-                  { label: '使用原视频标题', checked: bilibili.use_original_title, onChange: (v: boolean) => setBilibili((s) => ({ ...s, use_original_title: v })) },
-                  { label: '使用原视频简介', checked: bilibili.use_original_desc, onChange: (v: boolean) => setBilibili((s) => ({ ...s, use_original_desc: v })) },
                   { label: '开启充电面板', checked: bilibili.open_elec === 1, onChange: (v: boolean) => setBilibili((s) => ({ ...s, open_elec: v ? 1 : 0 })) },
                   { label: '展示精选评论', checked: bilibili.up_selection_reply === 1, onChange: (v: boolean) => setBilibili((s) => ({ ...s, up_selection_reply: v ? 1 : 0 })) },
                   { label: '关闭评论区', checked: bilibili.up_close_reply === 1, onChange: (v: boolean) => setBilibili((s) => ({ ...s, up_close_reply: v ? 1 : 0 })) },

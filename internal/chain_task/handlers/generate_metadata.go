@@ -51,7 +51,7 @@ func (g *GenerateMetadata) getCurrentDeepSeekClient() (*DeepSeekClient, error) {
 		return nil, fmt.Errorf("DeepSeek API Key 未配置")
 	}
 
-	return NewDeepSeekClientWithConfig(cfg), nil
+	return NewDeepSeekClientWithConfigAndProxy(cfg, g.App.Config.GetProxyConfig()), nil
 }
 
 type VideoMetadata struct {
@@ -473,8 +473,8 @@ func (g *GenerateMetadata) generateMetadataFromDeepSeek(subtitleText string) (*V
 }
 
 func (g *GenerateMetadata) executeWithOpenAICompatible(taskContext map[string]interface{}) bool {
-	cfg := g.App.Config.OpenAICompatibleConfig
-	if cfg == nil || !cfg.Enabled {
+	cfg := g.App.Config.GetOpenAICompatibleConfig()
+	if !cfg.Enabled {
 		return g.executeWithFreeFallback(taskContext)
 	}
 
@@ -490,13 +490,16 @@ func (g *GenerateMetadata) executeWithOpenAICompatible(taskContext map[string]in
 		sourceText = string(runes[:maxLength]) + "..."
 	}
 
+	temp := cfg.Temperature
 	client := NewOpenAICompatibleClient(&OpenAIClientConfig{
-		APIKey:      cfg.APIKey,
-		BaseURL:     cfg.BaseURL,
-		Model:       cfg.Model,
-		Timeout:     cfg.Timeout,
-		MaxTokens:   cfg.MaxTokens,
-		Temperature: cfg.Temperature,
+		APIKey:         cfg.APIKey,
+		BaseURL:        cfg.BaseURL,
+		Model:          cfg.Model,
+		Timeout:        cfg.Timeout,
+		MaxTokens:      cfg.MaxTokens,
+		Temperature:    temp,
+		TemperaturePtr: &temp,
+		ProxyConfig:    g.App.Config.GetProxyConfig(),
 	})
 
 	prompt := buildMetadataPrompt(sourceText)
@@ -631,11 +634,17 @@ func (g *GenerateMetadata) executeWithGeminiVideo(taskContext map[string]interfa
 	g.App.Logger.Info("🎬 使用 Gemini 多模态分析视频文件...")
 
 	// 1. 创建 Gemini 客户端
-	client, err := NewGeminiClient(
-		g.App.Config.GeminiConfig.ApiKey,
-		g.App.Config.GeminiConfig.Model,
-		g.App.Config.GeminiConfig.Timeout,
-		g.App.Config.GeminiConfig.MaxTokens,
+	gemCfg := g.App.Config.GetGeminiConfig()
+	timeout := gemCfg.Timeout
+	if timeout <= 0 {
+		timeout = 120
+	}
+	client, err := NewGeminiClientWithProxy(
+		gemCfg.ApiKey,
+		gemCfg.Model,
+		timeout,
+		gemCfg.MaxTokens,
+		g.App.Config.GetProxyConfig(),
 	)
 	if err != nil {
 		g.App.Logger.Errorf("❌ 创建 Gemini 客户端失败: %v", err)
@@ -653,7 +662,7 @@ func (g *GenerateMetadata) executeWithGeminiVideo(taskContext map[string]interfa
 	g.App.Logger.Infof("📹 找到视频文件: %s", filepath.Base(videoPath))
 
 	// 3. 上传视频到 Gemini
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(g.App.Config.GeminiConfig.Timeout)*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 	defer cancel()
 
 	g.App.Logger.Info("⏫ 上传视频到 Gemini...")
@@ -718,11 +727,17 @@ func (g *GenerateMetadata) executeWithGeminiText(taskContext map[string]interfac
 	}
 
 	// 5. 创建 Gemini 客户端
-	client, err := NewGeminiClient(
-		g.App.Config.GeminiConfig.ApiKey,
-		g.App.Config.GeminiConfig.Model,
-		g.App.Config.GeminiConfig.Timeout,
-		g.App.Config.GeminiConfig.MaxTokens,
+	gemCfg := g.App.Config.GetGeminiConfig()
+	timeout := gemCfg.Timeout
+	if timeout <= 0 {
+		timeout = 120
+	}
+	client, err := NewGeminiClientWithProxy(
+		gemCfg.ApiKey,
+		gemCfg.Model,
+		timeout,
+		gemCfg.MaxTokens,
+		g.App.Config.GetProxyConfig(),
 	)
 	if err != nil {
 		g.App.Logger.Errorf("❌ 创建 Gemini 客户端失败: %v", err)
@@ -731,7 +746,7 @@ func (g *GenerateMetadata) executeWithGeminiText(taskContext map[string]interfac
 	defer client.Close()
 
 	// 6. 生成元数据
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(g.App.Config.GeminiConfig.Timeout)*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 	defer cancel()
 
 	g.App.Logger.Info("🤖 调用 Gemini 生成元数据...")

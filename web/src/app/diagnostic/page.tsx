@@ -17,7 +17,12 @@ export default function DiagnosticPage() {
     setTestResult(null);
     try {
       const fullUrl = getFullApiBaseUrl();
-      const response = await fetch(`${fullUrl}/api/v1/auth/status`);
+      const response = await fetch(`${fullUrl}/api/v1/auth/status`, {
+        credentials: 'include',
+        headers: typeof window !== 'undefined' && localStorage.getItem('ytb2bili_token')
+          ? { Authorization: `Bearer ${localStorage.getItem('ytb2bili_token')}` }
+          : undefined,
+      });
       const data = await response.json();
       setTestResult({ type: 'Direct Call', data });
     } catch (err: any) {
@@ -50,37 +55,37 @@ export default function DiagnosticPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 p-8">
-      <div className="max-w-4xl mx-auto">
-        <h1 className="text-3xl font-bold mb-8">API Diagnostic Tool</h1>
+    <div className="min-h-screen p-4 md:p-8">
+      <div className="max-w-4xl mx-auto space-y-6">
+        <h1 className="text-2xl md:text-3xl font-bold text-zinc-900 dark:text-zinc-100">API Diagnostic Tool</h1>
 
-        <div className="bg-white rounded-lg shadow p-6 mb-6">
-          <h2 className="text-xl font-semibold mb-4">Environment Variables</h2>
+        <div className="glass-panel rounded-2xl p-6">
+          <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 mb-4">Environment Variables</h2>
           <div className="space-y-2">
-            <p className="font-mono text-sm">
-              <span className="font-semibold">NEXT_PUBLIC_API_URL:</span> {apiUrl}
+            <p className="font-mono text-sm text-zinc-700 dark:text-zinc-300">
+              <span className="font-semibold text-zinc-900 dark:text-zinc-100">NEXT_PUBLIC_API_URL:</span> {apiUrl}
             </p>
           </div>
         </div>
 
-        <div className="bg-white rounded-lg shadow p-6 mb-6">
-          <h2 className="text-xl font-semibold mb-4">Test API Calls</h2>
-          <div className="space-y-4">
+        <div className="glass-panel rounded-2xl p-6">
+          <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 mb-4">Test API Calls</h2>
+          <div className="space-y-3">
             <button
               onClick={testDirectCall}
-              className="w-full px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
+              className="w-full px-4 py-2.5 bg-indigo-600 text-white rounded-xl hover:bg-indigo-500 transition-colors text-sm font-medium"
             >
               Test Direct Call ({getFullApiBaseUrl()}/api/v1/auth/status)
             </button>
             <button
               onClick={testProxyCall}
-              className="w-full px-4 py-2 bg-green-600 text-white rounded hover:bg-green-700"
+              className="w-full px-4 py-2.5 bg-emerald-600 text-white rounded-xl hover:bg-emerald-500 transition-colors text-sm font-medium"
             >
               Test Unified API Call ({getApiBaseUrl()}/auth/status)
             </button>
             <button
               onClick={testAPIClient}
-              className="w-full px-4 py-2 bg-purple-600 text-white rounded hover:bg-purple-700"
+              className="w-full px-4 py-2.5 bg-zinc-700 text-white rounded-xl hover:bg-zinc-600 dark:bg-zinc-800 dark:hover:bg-zinc-700 transition-colors text-sm font-medium"
             >
               Test API Client (authApi.getUserStatus)
             </button>
@@ -88,26 +93,26 @@ export default function DiagnosticPage() {
         </div>
 
         {testResult && (
-          <div className="bg-green-50 border border-green-200 rounded-lg p-6 mb-6">
-            <h3 className="text-lg font-semibold text-green-900 mb-2">
+          <div className="rounded-2xl border border-emerald-200 dark:border-emerald-500/25 bg-emerald-50/90 dark:bg-emerald-500/10 p-6">
+            <h3 className="text-base font-semibold text-emerald-900 dark:text-emerald-300 mb-2">
               Success: {testResult.type}
             </h3>
-            <pre className="bg-white p-4 rounded border overflow-auto text-xs">
+            <pre className="bg-white/90 dark:bg-zinc-950/70 text-zinc-800 dark:text-zinc-200 p-4 rounded-xl border border-emerald-200/70 dark:border-zinc-800 overflow-auto text-xs">
               {JSON.stringify(testResult.data, null, 2)}
             </pre>
           </div>
         )}
 
         {error && (
-          <div className="bg-red-50 border border-red-200 rounded-lg p-6">
-            <h3 className="text-lg font-semibold text-red-900 mb-2">Error</h3>
-            <p className="text-red-800">{error}</p>
+          <div className="rounded-2xl border border-rose-200 dark:border-rose-500/25 bg-rose-50/90 dark:bg-rose-500/10 p-6">
+            <h3 className="text-base font-semibold text-rose-900 dark:text-rose-300 mb-2">Error</h3>
+            <p className="text-sm text-rose-800 dark:text-rose-200">{error}</p>
           </div>
         )}
 
-        <div className="bg-blue-50 border border-blue-200 rounded-lg p-6">
-          <h3 className="text-lg font-semibold text-blue-900 mb-2">Instructions</h3>
-          <ol className="list-decimal list-inside space-y-2 text-sm text-blue-800">
+        <div className="rounded-2xl border border-indigo-200 dark:border-indigo-500/25 bg-indigo-50/80 dark:bg-indigo-500/10 p-6">
+          <h3 className="text-base font-semibold text-indigo-900 dark:text-indigo-300 mb-2">Instructions</h3>
+          <ol className="list-decimal list-inside space-y-1.5 text-sm text-indigo-800 dark:text-indigo-200/90">
             <li>Make sure the backend server is running on port 8096</li>
             <li>Test the direct call first to verify backend connectivity</li>
             <li>If direct call works but proxy fails, restart the Next.js dev server</li>

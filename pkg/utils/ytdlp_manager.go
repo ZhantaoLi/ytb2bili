@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,31 @@ type YtDlpManager struct {
 	logger     *zap.SugaredLogger
 	installDir string
 	binaryPath string
+	proxyURL   string
+}
+
+// SetProxy 设置用于检查更新与下载 yt-dlp 的代理地址。
+func (m *YtDlpManager) SetProxy(proxyURL string) {
+	m.proxyURL = strings.TrimSpace(proxyURL)
+}
+
+func (m *YtDlpManager) httpClient(timeout time.Duration) *http.Client {
+	client := &http.Client{Timeout: timeout}
+	if m.proxyURL == "" {
+		return client
+	}
+	parsed, err := url.Parse(m.proxyURL)
+	if err != nil || parsed.Host == "" {
+		return client
+	}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr := base.Clone()
+		tr.Proxy = http.ProxyURL(parsed)
+		client.Transport = tr
+	} else {
+		client.Transport = &http.Transport{Proxy: http.ProxyURL(parsed)}
+	}
+	return client
 }
 
 // GitHubRelease GitHub发布信息
@@ -153,7 +179,7 @@ func (m *YtDlpManager) Install() error {
 func (m *YtDlpManager) getLatestRelease() (*GitHubRelease, error) {
 	url := "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := m.httpClient(30 * time.Second)
 	resp, err := client.Get(url)
 	if err != nil {
 		return nil, err
@@ -226,7 +252,7 @@ func (m *YtDlpManager) getDownloadURL(release *GitHubRelease) (string, error) {
 func (m *YtDlpManager) downloadFile(url string) error {
 	m.logger.Infof("📥 下载中: %s", url)
 
-	client := &http.Client{Timeout: 5 * time.Minute}
+	client := m.httpClient(5 * time.Minute)
 	resp, err := client.Get(url)
 	if err != nil {
 		return err

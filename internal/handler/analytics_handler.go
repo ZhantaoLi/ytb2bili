@@ -66,10 +66,11 @@ func (h *AnalyticsHandler) TrackVideoUpload(c *gin.Context, videoID string, file
 	deviceID := h.getDeviceID(c)
 
 	videoInfo := map[string]interface{}{
-		"video_id":  videoID,
-		"file_size": fileSize,
-		"duration":  duration,
-		"format":    format,
+		"video_id":    videoID,
+		"title":       videoID,
+		"size_bytes":  fileSize,
+		"duration":    duration,
+		"format":      format,
 		"upload_time": time.Now().Format(time.RFC3339),
 	}
 

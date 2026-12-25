@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+
+	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
 )
 
 // OpenAICompatibleClient OpenAI兼容API客户端
@@ -78,13 +81,15 @@ type OpenAIError struct {
 
 // OpenAIClientConfig 客户端配置
 type OpenAIClientConfig struct {
-	APIKey      string
-	BaseURL     string
-	Model       string
-	Timeout     int
-	MaxRetries  int
-	Temperature float64
-	MaxTokens   int
+	APIKey         string
+	BaseURL        string
+	Model          string
+	Timeout        int
+	MaxRetries     int
+	Temperature    float64
+	TemperaturePtr *float64
+	MaxTokens      int
+	ProxyConfig    types.ProxyConfig
 }
 
 // NewOpenAICompatibleClient 创建OpenAI兼容客户端
@@ -101,17 +106,22 @@ func NewOpenAICompatibleClient(config *OpenAIClientConfig) *OpenAICompatibleClie
 	if config.MaxRetries <= 0 {
 		config.MaxRetries = 3
 	}
-	if config.Temperature <= 0 {
-		config.Temperature = 0.7
+	temperature := config.Temperature
+	if config.TemperaturePtr != nil {
+		temperature = *config.TemperaturePtr
+	} else if temperature < 0 {
+		temperature = 0.7
 	}
 	if config.MaxTokens <= 0 {
 		config.MaxTokens = 4000
 	}
 
-	// 确保BaseURL以/v1结尾（如果不是完整的chat/completions路径）
-	baseURL := strings.TrimSuffix(config.BaseURL, "/")
-	if !strings.HasSuffix(baseURL, "/v1") && !strings.Contains(baseURL, "/chat/completions") {
-		baseURL = baseURL + "/v1"
+	// 仅在 URL 没有路径（空或 "/"）时自动补全 /v1，避免破坏 /v1beta/openai、/api/v3 等自定义路径
+	baseURL := strings.TrimSuffix(strings.TrimSpace(config.BaseURL), "/")
+	if !strings.Contains(baseURL, "/chat/completions") {
+		if parsed, err := url.Parse(baseURL); err == nil && (parsed.Path == "" || parsed.Path == "/") {
+			baseURL = baseURL + "/v1"
+		}
 	}
 
 	return &OpenAICompatibleClient{
@@ -120,11 +130,9 @@ func NewOpenAICompatibleClient(config *OpenAIClientConfig) *OpenAICompatibleClie
 		Model:       config.Model,
 		MaxRetries:  config.MaxRetries,
 		RetryDelay:  2 * time.Second,
-		Temperature: config.Temperature,
+		Temperature: temperature,
 		MaxTokens:   config.MaxTokens,
-		Client: &http.Client{
-			Timeout: time.Duration(config.Timeout) * time.Second,
-		},
+		Client:      newProxyAwareHTTPClient(config.ProxyConfig, baseURL, time.Duration(config.Timeout)*time.Second),
 	}
 }
 

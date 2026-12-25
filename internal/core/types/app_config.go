@@ -611,3 +611,16 @@ func (c *AppConfig) GetBilibiliConfig() BilibiliConfig {
 	}
 	return *c.BilibiliConfig
 }
+
+// GetWhisperConfig 返回 Whisper/必剪字幕分支配置的线程安全值拷贝。
+func (c *AppConfig) GetWhisperConfig() WhisperConfig {
+	if c == nil {
+		return WhisperConfig{}
+	}
+	c.RLock()
+	defer c.RUnlock()
+	if c.WhisperConfig == nil {
+		return WhisperConfig{}
+	}
+	return *c.WhisperConfig
+}

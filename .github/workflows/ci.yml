@@ -71,3 +71,17 @@ jobs:
 
       - name: Production static build
         run: npm run build:prod
+
+      - name: Verify embedded web route parity
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, sys
+          out_dir = pathlib.Path("out")
+          emb_dir = pathlib.Path("../internal/web/bili-up-web")
+          out_pages = sorted(str(p.relative_to(out_dir)) for p in out_dir.rglob("index.html"))
+          emb_pages = sorted(str(p.relative_to(emb_dir)) for p in emb_dir.rglob("index.html"))
+          if out_pages != emb_pages:
+              print(f"Route mismatch!\n  out:      {out_pages}\n  embedded: {emb_pages}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Embedded route parity OK ({len(out_pages)} pages)")
+          PY

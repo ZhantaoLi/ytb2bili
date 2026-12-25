@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import Image from 'next/image';
 import { useAuth } from '@/hooks/useAuth';
-import { getApiBaseUrl, apiFetch } from '@/lib/api';
+import { apiFetch } from '@/lib/api';
 import { CheckCircle, XCircle, Link2, ExternalLink, AlertCircle, Loader2, Clock, Info, ShieldCheck, Unlink, Star } from 'lucide-react';
 import BindingDialog from '@/components/BindingDialog';
 
@@ -136,36 +136,12 @@ export default function AccountsPage() {
       return;
     }
 
-    // 其他平台暂时使用旧的OAuth流程
-    try {
-      const apiBaseUrl = getApiBaseUrl();
-      
-      // 打开OAuth授权窗口
-      const authUrl = `${apiBaseUrl}/auth/${platform}/authorize`;
-      const width = 600;
-      const height = 700;
-      const left = window.screen.width / 2 - width / 2;
-      const top = window.screen.height / 2 - height / 2;
-      
-      window.open(
-        authUrl,
-        `${platform}_auth`,
-        `width=${width},height=${height},left=${left},top=${top}`
-      );
-
-      // 监听授权成功消息（校验同源并在成功后立即解绑监听，避免泄漏）
-      const onAuthMessage = (event: MessageEvent) => {
-        if (event.origin !== window.location.origin) return;
-        if (event.data?.type === 'auth_success' && event.data?.platform === platform) {
-          window.removeEventListener('message', onAuthMessage);
-          checkAccountStatus();
-        }
-      };
-      window.addEventListener('message', onAuthMessage);
-    } catch (error) {
-      console.error('连接账号失败:', error);
-      alert('连接失败，请重试');
+    if (platform === 'youtube') {
+      alert('YouTube 暂不支持 OAuth 绑定，请前往「系统设置 → YouTube Cookies」粘贴或导入 cookies.txt。');
+      return;
     }
+
+    alert(`${platformName} 暂未接入自动绑定。`);
   };
 
   const handleBindingSuccess = () => {
@@ -420,7 +396,7 @@ export default function AccountsPage() {
               </li>
               <li className="flex items-start text-sm text-blue-800/80 dark:text-gray-400">
                 <span className="flex-shrink-0 w-5 h-5 rounded-full bg-blue-100 dark:bg-white/10 text-blue-600 dark:text-blue-300 flex items-center justify-center text-xs font-bold mr-3 mt-0.5">2</span>
-                <span>按照弹窗指引完成扫码或授权登录（YouTube需科学上网）</span>
+                <span>B站按弹窗指引完成扫码登录；YouTube 下载认证请在「系统设置 → YouTube Cookies」配置</span>
               </li>
               <li className="flex items-start text-sm text-blue-800/80 dark:text-gray-400">
                 <span className="flex-shrink-0 w-5 h-5 rounded-full bg-blue-100 dark:bg-white/10 text-blue-600 dark:text-blue-300 flex items-center justify-center text-xs font-bold mr-3 mt-0.5">3</span>
@@ -441,7 +417,7 @@ export default function AccountsPage() {
               </li>
               <li className="flex items-start text-sm text-amber-800/80 dark:text-amber-500/90">
                 <span className="mr-2 mt-1.5 w-1.5 h-1.5 rounded-full bg-amber-400 dark:bg-amber-500 flex-shrink-0"></span>
-                <span>YouTube授权仅请求必要的发布权限，保障账号安全</span>
+                <span>YouTube 暂不支持 OAuth 绑定，请通过「系统设置 → YouTube Cookies」管理下载凭证</span>
               </li>
               <li className="flex items-start text-sm text-amber-800/80 dark:text-amber-500/90">
                 <span className="mr-2 mt-1.5 w-1.5 h-1.5 rounded-full bg-amber-400 dark:bg-amber-500 flex-shrink-0"></span>

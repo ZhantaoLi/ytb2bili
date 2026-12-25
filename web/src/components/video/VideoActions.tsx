@@ -118,120 +118,104 @@ export default function VideoActions({ videoId, status, onSuccess }: VideoAction
 
   return (
     <div className="space-y-4">
-      {/* 上传操作 */}
-      {(canUploadVideo || canUploadSubtitle) && (
-        <div className="bg-white rounded-lg border border-gray-200 p-4">
-          <h3 className="text-sm font-medium text-gray-900 mb-3 flex items-center">
-            <Upload className="w-4 h-4 mr-2" />
-            手动操作
-          </h3>
-
-      {/* 成功消息 */}
+      {/* 成功消息（统一展示一次，避免双卡片重复） */}
       {success && (
-        <div className="mb-3 p-3 bg-green-50 border border-green-200 rounded-lg flex items-start space-x-2">
-          <CheckCircle className="w-5 h-5 text-green-600 flex-shrink-0 mt-0.5" />
-          <span className="text-sm text-green-800">{success}</span>
+        <div className="p-3 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/25 rounded-lg flex items-start space-x-2">
+          <CheckCircle className="w-5 h-5 text-emerald-600 dark:text-emerald-400 flex-shrink-0 mt-0.5" />
+          <span className="text-sm text-emerald-800 dark:text-emerald-300">{success}</span>
         </div>
       )}
 
       {/* 错误消息 */}
       {error && (
-        <div className="mb-3 p-3 bg-red-50 border border-red-200 rounded-lg flex items-start space-x-2">
-          <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
-          <span className="text-sm text-red-800">{error}</span>
+        <div className="p-3 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/25 rounded-lg flex items-start space-x-2">
+          <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 flex-shrink-0 mt-0.5" />
+          <span className="text-sm text-rose-800 dark:text-rose-300">{error}</span>
         </div>
       )}
 
-      <div className="space-y-2">
-        {/* 手动上传视频按钮 */}
-        {canUploadVideo && (
-          <div>
-            <button
-              onClick={handleManualUploadVideo}
-              disabled={uploading}
-              className="w-full flex items-center justify-center space-x-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-            >
-              {uploading ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>处理中...</span>
-                </>
-              ) : (
-                <>
-                  <Upload className="w-4 h-4" />
-                  <span>立即上传视频</span>
-                </>
-              )}
-            </button>
-            <p className="text-xs text-gray-500 mt-1">
-              {status === '200' ? '视频已准备就绪，可以立即上传' : '视频上传失败，可以重试'}
+      {/* 上传操作 */}
+      {(canUploadVideo || canUploadSubtitle) && (
+        <div className="glass-panel rounded-xl p-4">
+          <h3 className="text-sm font-medium text-zinc-900 dark:text-zinc-100 mb-3 flex items-center">
+            <Upload className="w-4 h-4 mr-2" />
+            手动操作
+          </h3>
+
+          <div className="space-y-2">
+            {/* 手动上传视频按钮 */}
+            {canUploadVideo && (
+              <div>
+                <button
+                  onClick={handleManualUploadVideo}
+                  disabled={uploading}
+                  className="w-full flex items-center justify-center space-x-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  {uploading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>处理中...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="w-4 h-4" />
+                      <span>立即上传视频</span>
+                    </>
+                  )}
+                </button>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+                  {status === '200' ? '视频已准备就绪，可以立即上传' : '视频上传失败，可以重试'}
+                </p>
+              </div>
+            )}
+
+            {/* 手动上传字幕按钮 */}
+            {canUploadSubtitle && (
+              <div>
+                <button
+                  onClick={handleManualUploadSubtitle}
+                  disabled={uploading}
+                  className="w-full flex items-center justify-center space-x-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  {uploading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>处理中...</span>
+                    </>
+                  ) : (
+                    <>
+                      <FileText className="w-4 h-4" />
+                      <span>立即上传字幕</span>
+                    </>
+                  )}
+                </button>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
+                  {status === '300' ? '视频已上传，可以立即上传字幕' : '字幕上传失败，可以重试'}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* 提示信息 */}
+          <div className="mt-3 p-3 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/25 rounded-lg">
+            <p className="text-xs text-amber-800 dark:text-amber-300">
+              💡 <strong>提示：</strong>手动上传会打断定时任务队列，建议只在紧急情况下使用。
             </p>
           </div>
-        )}
-
-        {/* 手动上传字幕按钮 */}
-        {canUploadSubtitle && (
-          <div>
-            <button
-              onClick={handleManualUploadSubtitle}
-              disabled={uploading}
-              className="w-full flex items-center justify-center space-x-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-            >
-              {uploading ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>处理中...</span>
-                </>
-              ) : (
-                <>
-                  <FileText className="w-4 h-4" />
-                  <span>立即上传字幕</span>
-                </>
-              )}
-            </button>
-            <p className="text-xs text-gray-500 mt-1">
-              {status === '300' ? '视频已上传，可以立即上传字幕' : '字幕上传失败，可以重试'}
-            </p>
-          </div>
-        )}
-      </div>
-
-      {/* 提示信息 */}
-      <div className="mt-3 p-3 bg-yellow-50 border border-yellow-200 rounded-lg">
-        <p className="text-xs text-yellow-800">
-          💡 <strong>提示：</strong>手动上传会打断定时任务队列，建议只在紧急情况下使用。
-        </p>
-      </div>
         </div>
       )}
 
       {/* 删除操作 */}
-      <div className="bg-white rounded-lg border border-red-200 p-4">
-        <h3 className="text-sm font-medium text-gray-900 mb-3 flex items-center">
-          <Trash2 className="w-4 h-4 mr-2 text-red-600" />
+      <div className="glass-panel rounded-xl border-rose-200 dark:border-rose-500/30 p-4">
+        <h3 className="text-sm font-medium text-zinc-900 dark:text-zinc-100 mb-3 flex items-center">
+          <Trash2 className="w-4 h-4 mr-2 text-rose-600 dark:text-rose-400" />
           危险操作
         </h3>
-
-        {/* 成功消息 */}
-        {success && (
-          <div className="mb-3 p-3 bg-green-50 border border-green-200 rounded-lg flex items-start space-x-2">
-            <CheckCircle className="w-5 h-5 text-green-600 flex-shrink-0 mt-0.5" />
-            <span className="text-sm text-green-800">{success}</span>
-          </div>
-        )}
-
-        {/* 错误消息 */}
-        {error && (
-          <div className="mb-3 p-3 bg-red-50 border border-red-200 rounded-lg flex items-start space-x-2">
-            <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
-            <span className="text-sm text-red-800">{error}</span>
-          </div>
-        )}
 
         <button
           onClick={handleDeleteVideo}
           disabled={uploading}
-          className="w-full flex items-center justify-center space-x-2 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          className="w-full flex items-center justify-center space-x-2 px-4 py-2 bg-rose-600 text-white rounded-lg hover:bg-rose-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
           {uploading ? (
             <>
@@ -245,8 +229,8 @@ export default function VideoActions({ videoId, status, onSuccess }: VideoAction
             </>
           )}
         </button>
-        
-        <p className="text-xs text-gray-500 mt-2">
+
+        <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-2">
           删除后将无法恢复，请谨慎操作
         </p>
       </div>

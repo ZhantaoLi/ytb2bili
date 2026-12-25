@@ -398,14 +398,15 @@ func (h *AccountsHandler) saveBilibiliBinding(userID string, loginData *bilibili
 				userID, model.PlatformBilibili, model.BindingStatusBound).
 			Count(&count)
 
-		// 同步保存到本地存储（兼容旧逻辑，确保后台上传任务可用）
-		// 注意：如果有多个账号，这里会覆盖本地存储，只保留最新绑定的那个账号作为默认上传账号
-		if err := storage.GetDefaultStore().Save(loginData); err != nil {
-			h.logger.Warnf("同步保存登录信息到本地失败: %v", err)
-		} else {
-			h.logger.Infof("已同步保存B站登录信息到本地存储")
-		}
+		// 仅在绑定主账号（首个 B 站账号）时同步覆盖默认本地存储，避免非主账号覆盖主账号凭证
 		binding.IsPrimary = (count == 0)
+		if binding.IsPrimary {
+			if err := storage.GetDefaultStore().Save(loginData); err != nil {
+				h.logger.Warnf("同步保存登录信息到本地失败: %v", err)
+			} else {
+				h.logger.Infof("已同步保存B站主账号登录信息到本地存储")
+			}
+		}
 
 		// 使用加密服务保存
 		if err := h.accountService.SaveBinding(binding); err != nil {

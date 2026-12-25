@@ -38,3 +38,20 @@ func TestStaticHandler_ServesSubpageWithAndWithoutTrailingSlash(t *testing.T) {
 		}
 	}
 }
+
+func TestStaticHandler_MissingAssetsReturn404(t *testing.T) {
+	h := StaticFileHandler()
+
+	for _, target := range []string{"/missing.js", "/robots.txt", "/_next/static/does-not-exist.js"} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("GET %s expected 404, got=%d body=%q", target, rr.Code, rr.Body.String())
+		}
+		if ct := rr.Header().Get("Content-Type"); strings.Contains(ct, "javascript") {
+			t.Fatalf("GET %s should not return javascript Content-Type on 404, got=%q", target, ct)
+		}
+	}
+}

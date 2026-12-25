@@ -36,6 +36,9 @@ func (t *UploadToBilibili) fetchAndSaveMetadata(videoID string) error {
 		installDir = t.App.Config.YtDlpPath
 	}
 	manager := utils.NewYtDlpManager(t.App.Logger, installDir)
+	if proxyCfg := t.App.Config.GetProxyConfig(); proxyCfg.UseProxy && strings.TrimSpace(proxyCfg.ProxyHost) != "" {
+		manager.SetProxy(proxyCfg.ProxyHost)
+	}
 	if !manager.IsInstalled() {
 		return fmt.Errorf("未找到 yt-dlp")
 	}
@@ -63,8 +66,8 @@ func (t *UploadToBilibili) fetchAndSaveMetadata(videoID string) error {
 				if !strings.HasPrefix(name, "cookies_") || !strings.HasSuffix(name, ".txt") {
 					continue
 				}
-				if info, infoErr := entry.Info(); infoErr == nil && info.ModTime().Unix() > latestTime {
-					latestTime = info.ModTime().Unix()
+				if info, infoErr := entry.Info(); infoErr == nil && info.ModTime().UnixNano() > latestTime {
+					latestTime = info.ModTime().UnixNano()
 					cookiesPath = filepath.Join(cookiesDir, name)
 				}
 			}
@@ -416,10 +419,10 @@ func (t *UploadToBilibili) buildStudioInfo(video *bilibili.Video, coverURL strin
 		}
 
 		// 根据配置选择标题来源
-		biliConfig := t.App.Config.BilibiliConfig
+		biliConfig := t.App.Config.GetBilibiliConfig()
 		generatedTitle := strings.TrimSpace(savedVideo.GeneratedTitle)
 		cleanedOriginalTitle := cleanTitle(savedVideo.Title)
-		if biliConfig != nil && biliConfig.CustomTitleTemplate != "" {
+		if biliConfig.CustomTitleTemplate != "" {
 			// 使用自定义标题模板
 			title = biliConfig.CustomTitleTemplate
 			title = strings.ReplaceAll(title, "{original_title}", cleanedOriginalTitle)
@@ -466,7 +469,7 @@ func (t *UploadToBilibili) buildStudioInfo(video *bilibili.Video, coverURL strin
 
 		// 根据配置选择描述来源
 		generatedDesc := strings.TrimSpace(savedVideo.GeneratedDesc)
-		if biliConfig != nil && biliConfig.CustomDescTemplate != "" {
+		if biliConfig.CustomDescTemplate != "" {
 			// 使用自定义模板
 			desc = biliConfig.CustomDescTemplate
 			desc = strings.ReplaceAll(desc, "{original_desc}", savedVideo.Description)
@@ -475,7 +478,7 @@ func (t *UploadToBilibili) buildStudioInfo(video *bilibili.Video, coverURL strin
 		} else if generatedDesc != "" {
 			desc = generatedDesc
 			t.App.Logger.Infof("✓ 使用生成/翻译后的简介")
-		} else if biliConfig != nil && biliConfig.UseOriginalDesc {
+		} else if biliConfig.UseOriginalDesc {
 			// 配置为使用原始描述
 			if isValidDescription(savedVideo.Description) {
 				desc = savedVideo.Description
@@ -606,26 +609,25 @@ func (t *UploadToBilibili) buildStudioInfo(video *bilibili.Video, coverURL strin
 	upCloseReply := 0            // 默认开启评论
 	upCloseReward := 0           // 默认开启打赏
 
-	if t.App.Config.BilibiliConfig != nil {
-		if t.App.Config.BilibiliConfig.Copyright > 0 {
-			copyright = t.App.Config.BilibiliConfig.Copyright
-		}
-		noReprint = t.App.Config.BilibiliConfig.NoReprint
-		source = t.App.Config.BilibiliConfig.Source
-
-		// 读取新增配置
-		if t.App.Config.BilibiliConfig.Tid > 0 {
-			tid = t.App.Config.BilibiliConfig.Tid
-		}
-		if t.App.Config.BilibiliConfig.Dynamic != "" {
-			dynamic = t.App.Config.BilibiliConfig.Dynamic
-		}
-		openElec = t.App.Config.BilibiliConfig.OpenElec
-		selectionReserve = t.App.Config.BilibiliConfig.SelectionReserve
-		upSelectionReply = t.App.Config.BilibiliConfig.UpSelectionReply
-		upCloseReply = t.App.Config.BilibiliConfig.UpCloseReply
-		upCloseReward = t.App.Config.BilibiliConfig.UpCloseReward
+	biliConfig := t.App.Config.GetBilibiliConfig()
+	if biliConfig.Copyright > 0 {
+		copyright = biliConfig.Copyright
 	}
+	noReprint = biliConfig.NoReprint
+	source = biliConfig.Source
+
+	// 读取新增配置
+	if biliConfig.Tid > 0 {
+		tid = biliConfig.Tid
+	}
+	if biliConfig.Dynamic != "" {
+		dynamic = biliConfig.Dynamic
+	}
+	openElec = biliConfig.OpenElec
+	selectionReserve = biliConfig.SelectionReserve
+	upSelectionReply = biliConfig.UpSelectionReply
+	upCloseReply = biliConfig.UpCloseReply
+	upCloseReward = biliConfig.UpCloseReward
 
 	// 如果是转载且没有提供来源，使用视频URL作为来源
 	if copyright == 2 && source == "" {

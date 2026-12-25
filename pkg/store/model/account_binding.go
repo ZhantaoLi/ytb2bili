@@ -13,11 +13,9 @@ import (
 type Platform string
 
 const (
-	PlatformBilibili      Platform = "bilibili"       // B站
-	PlatformDouyin        Platform = "douyin"         // 抖音
-	PlatformYoutube       Platform = "youtube"        // YouTube
-	PlatformKuaishou      Platform = "kuaishou"       // 快手
-	PlatformWechatChannels Platform = "wechat_channels" // 微信视频号
+	PlatformBilibili Platform = "bilibili" // B站
+	PlatformDouyin   Platform = "douyin"   // 抖音
+	PlatformYoutube  Platform = "youtube"  // YouTube
 )
 
 // BindingStatus 绑定状态

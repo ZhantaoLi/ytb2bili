@@ -53,8 +53,8 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
   const [confirmTarget, setConfirmTarget] = useState<Video | null>(null); // 待确认删除的任务
   const [isDeleting, setIsDeleting] = useState(false); // 删除请求进行中
 
-  // 运行中状态禁止删除：002 处理中 / 201 上传视频中 / 301 上传字幕中
-  const isRunningStatus = (status: string) => ['002', '201', '301'].includes(status);
+  // 与后端 runningStatuses 保持一致：001/002/200/201/300/301 均为活跃/受保护状态，禁止删除
+  const isRunningStatus = (status: string) => ['001', '002', '200', '201', '300', '301'].includes(status);
 
   // 删除核心：走 batch-delete，单条删除即 ids 只含一个。
   // 所见即所删——删哪条由前端按显式 ID 决定，后端只负责跳过运行中任务。

@@ -58,20 +58,24 @@ func (t *TranslateSubtitle) getCurrentAPIKey() (string, error) {
 	return cfg.ApiKey, nil
 }
 
-func (t *TranslateSubtitle) getTranslationProvider() (string, error) {
+func (t *TranslateSubtitle) getTranslationProviders() []string {
+	var providers []string
 	if cfg := t.App.Config.GetDeepLXConfig(); cfg.Enabled && strings.TrimSpace(cfg.Endpoint) != "" {
-		return "deeplx", nil
+		providers = append(providers, "deeplx")
 	}
-
-	if cfg := t.App.Config.GetOpenAICompatibleConfig(); cfg.Enabled && strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.APIKey) != "" && strings.TrimSpace(cfg.Model) != "" {
-		return "openai_compatible", nil
+	if cfg := t.App.Config.GetOpenAICompatibleConfig(); cfg.Enabled && strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.Model) != "" {
+		providers = append(providers, "openai_compatible")
 	}
-
 	if _, err := t.getCurrentAPIKey(); err == nil {
-		return "deepseek", nil
-	} else {
-		return "free", nil
+		providers = append(providers, "deepseek")
 	}
+	providers = append(providers, "free")
+	return providers
+}
+
+func (t *TranslateSubtitle) getTranslationProvider() (string, error) {
+	providers := t.getTranslationProviders()
+	return providers[0], nil
 }
 
 // SRTEntry SRT字幕条目
@@ -392,19 +396,39 @@ func (t *TranslateSubtitle) translateTextsInGroupsConcurrent(texts []string) ([]
 	return allTranslated, nil
 }
 
-// translateGroupSimple 简化的组翻译（无上下文，更快速）
+// translateGroupSimple 简化的组翻译（按优先级依次回退：DeepLX → OpenAI 兼容 → DeepSeek → 免费服务）
 func (t *TranslateSubtitle) translateGroupSimple(texts []string) ([]string, error) {
 	if len(texts) == 0 {
 		return []string{}, nil
 	}
 
-	if provider, err := t.getTranslationProvider(); err == nil && provider == "deeplx" {
-		return t.translateGroupWithDeepLX(texts)
+	providers := t.getTranslationProviders()
+	var lastErr error
+	for i, provider := range providers {
+		var (
+			translated []string
+			err        error
+		)
+		switch provider {
+		case "deeplx":
+			translated, err = t.translateGroupWithDeepLX(texts)
+		case "free":
+			translated, err = t.translateGroupWithFreeProviders(texts)
+		default:
+			translated, err = t.translateGroupWithLLMProvider(provider, texts)
+		}
+		if err == nil {
+			return translated, nil
+		}
+		lastErr = err
+		if i < len(providers)-1 {
+			t.App.Logger.Warnf("⚠️ 翻译提供方 %s 失败: %v，回退到 %s", provider, err, providers[i+1])
+		}
 	}
-	if provider, err := t.getTranslationProvider(); err == nil && provider == "free" {
-		return t.translateGroupWithFreeProviders(texts)
-	}
+	return nil, lastErr
+}
 
+func (t *TranslateSubtitle) translateGroupWithLLMProvider(provider string, texts []string) ([]string, error) {
 	// 直接组合文本
 	combinedText := strings.Join(texts, "\n###SENTENCE_BREAK###\n")
 
@@ -423,7 +447,18 @@ func (t *TranslateSubtitle) translateGroupSimple(texts []string) ([]string, erro
 
 注意：只返回翻译的中文文本，不要添加序号、解释或其他内容。`, len(texts), len(texts))
 
-	translatedText, err := t.callConfiguredLLMAPI(systemPrompt, combinedText)
+	var (
+		translatedText string
+		err            error
+	)
+	switch provider {
+	case "openai_compatible":
+		translatedText, err = t.callOpenAICompatibleAPI(systemPrompt, combinedText)
+	case "deepseek":
+		translatedText, err = t.callDeepSeekAPI(systemPrompt, combinedText)
+	default:
+		return nil, fmt.Errorf("不支持的 LLM 翻译提供方: %s", provider)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -462,8 +497,8 @@ func (t *TranslateSubtitle) translateGroupWithDeepLX(texts []string) ([]string, 
 }
 
 func (t *TranslateSubtitle) callDeepLXAPI(text string) (string, error) {
-	cfg := t.App.Config.DeepLXConfig
-	if cfg == nil || !cfg.Enabled {
+	cfg := t.App.Config.GetDeepLXConfig()
+	if !cfg.Enabled {
 		return "", fmt.Errorf("DeepLX 翻译服务未启用")
 	}
 	if strings.TrimSpace(cfg.Endpoint) == "" {
@@ -499,7 +534,7 @@ func (t *TranslateSubtitle) callDeepLXAPI(text string) (string, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: time.Duration(timeout) * time.Second}
+	client := newProxyAwareHTTPClient(t.App.Config.GetProxyConfig(), cfg.Endpoint, time.Duration(timeout)*time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("发送 DeepLX 请求失败: %w", err)
@@ -685,18 +720,21 @@ func (t *TranslateSubtitle) callConfiguredLLMAPI(systemPrompt, userPrompt string
 }
 
 func (t *TranslateSubtitle) callOpenAICompatibleAPI(systemPrompt, userPrompt string) (string, error) {
-	cfg := t.App.Config.OpenAICompatibleConfig
-	if cfg == nil || !cfg.Enabled {
+	cfg := t.App.Config.GetOpenAICompatibleConfig()
+	if !cfg.Enabled {
 		return "", fmt.Errorf("OpenAI 兼容翻译 API 未启用")
 	}
 
+	temp := cfg.Temperature
 	client := NewOpenAICompatibleClient(&OpenAIClientConfig{
-		APIKey:      cfg.APIKey,
-		BaseURL:     cfg.BaseURL,
-		Model:       cfg.Model,
-		Timeout:     cfg.Timeout,
-		MaxTokens:   cfg.MaxTokens,
-		Temperature: cfg.Temperature,
+		APIKey:         cfg.APIKey,
+		BaseURL:        cfg.BaseURL,
+		Model:          cfg.Model,
+		Timeout:        cfg.Timeout,
+		MaxTokens:      cfg.MaxTokens,
+		Temperature:    temp,
+		TemperaturePtr: &temp,
+		ProxyConfig:    t.App.Config.GetProxyConfig(),
 	})
 	response, err := client.ChatCompletion(systemPrompt, userPrompt)
 	if err != nil {
@@ -719,7 +757,7 @@ func (t *TranslateSubtitle) callDeepSeekAPI(systemPrompt, userPrompt string) (st
 	// 添加调试日志，显示当前使用的API Key（用于验证热更新是否生效）
 	t.App.Logger.Debugf("🔑 当前使用API Key: %s", maskAPIKey(cfg.ApiKey))
 
-	client := NewDeepSeekClientWithConfig(cfg)
+	client := NewDeepSeekClientWithConfigAndProxy(cfg, t.App.Config.GetProxyConfig())
 	response, err := client.ChatCompletion(systemPrompt, userPrompt)
 	if err != nil {
 		return "", fmt.Errorf("调用DeepSeek API失败: %v", err)

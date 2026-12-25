@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
 	"github.com/google/generative-ai-go/genai"
 	"google.golang.org/api/option"
 )
@@ -20,10 +23,47 @@ type GeminiClient struct {
 	maxTokens int
 }
 
+type apiKeyRoundTripper struct {
+	base   http.RoundTripper
+	apiKey string
+}
+
+func (rt *apiKeyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	if rt.apiKey != "" && clone.Header.Get("x-goog-api-key") == "" {
+		clone.Header.Set("x-goog-api-key", rt.apiKey)
+	}
+	return rt.base.RoundTrip(clone)
+}
+
 // NewGeminiClient 创建新的 Gemini 客户端
 func NewGeminiClient(apiKey string, model string, timeout int, maxTokens int) (*GeminiClient, error) {
+	return NewGeminiClientWithProxy(apiKey, model, timeout, maxTokens, types.ProxyConfig{})
+}
+
+// NewGeminiClientWithProxy 创建支持 ProxyConfig 的 Gemini 客户端
+func NewGeminiClientWithProxy(apiKey string, model string, timeout int, maxTokens int, proxyCfg types.ProxyConfig) (*GeminiClient, error) {
 	ctx := context.Background()
-	client, err := genai.NewClient(ctx, option.WithAPIKey(apiKey))
+	opts := []option.ClientOption{option.WithAPIKey(apiKey)}
+	if proxyCfg.UseProxy {
+		if proxyRaw := strings.TrimSpace(proxyCfg.ProxyHost); proxyRaw != "" {
+			if proxyURL, parseErr := url.Parse(proxyRaw); parseErr == nil && proxyURL.Host != "" {
+				var base http.RoundTripper = http.DefaultTransport
+				if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+					tr := dt.Clone()
+					tr.Proxy = http.ProxyURL(proxyURL)
+					base = tr
+				} else {
+					base = &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+				}
+				httpClient := &http.Client{
+					Transport: &apiKeyRoundTripper{base: base, apiKey: apiKey},
+				}
+				opts = []option.ClientOption{option.WithHTTPClient(httpClient)}
+			}
+		}
+	}
+	client, err := genai.NewClient(ctx, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("创建 Gemini 客户端失败: %v", err)
 	}

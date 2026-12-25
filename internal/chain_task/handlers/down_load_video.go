@@ -60,6 +60,9 @@ func (t *DownloadVideo) findYtDlp() (string, error) {
 
 	// 创建 yt-dlp 管理器
 	manager := utils.NewYtDlpManager(t.App.Logger, installDir)
+	if proxyCfg := t.App.Config.GetProxyConfig(); proxyCfg.UseProxy && strings.TrimSpace(proxyCfg.ProxyHost) != "" {
+		manager.SetProxy(proxyCfg.ProxyHost)
+	}
 
 	// 检查是否已安装
 	if manager.IsInstalled() {
@@ -115,8 +118,8 @@ func (t *DownloadVideo) findLatestCookiesFile() string {
 
 			filePath := filepath.Join(cookiesDir, name)
 			if info, err := entry.Info(); err == nil {
-				if info.ModTime().Unix() > latestTime {
-					latestTime = info.ModTime().Unix()
+				if info.ModTime().UnixNano() > latestTime {
+					latestTime = info.ModTime().UnixNano()
 					latestFile = filePath
 				}
 			}
@@ -576,8 +579,8 @@ func (t *DownloadVideo) findDownloadedFile() string {
 			if err != nil {
 				continue
 			}
-			if info.ModTime().Unix() > latestTime {
-				latestTime = info.ModTime().Unix()
+			if info.ModTime().UnixNano() > latestTime {
+				latestTime = info.ModTime().UnixNano()
 				latestFile = file
 			}
 		}

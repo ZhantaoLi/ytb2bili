@@ -92,6 +92,14 @@ func (h *UploadHandler) uploadVideo(c *gin.Context) {
 
 	log.Printf("🚀 Starting COS-optimized video upload: filename=%s, size=%d", file.Filename, file.Size)
 
+	if h.App.Config == nil || h.App.Config.TenCosConfig == nil || !h.App.Config.TenCosConfig.Enabled {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    400,
+			"message": "COS storage is not enabled; please configure TenCosConfig or use local upload",
+		})
+		return
+	}
+
 	// 1. 先上传到腾讯云 COS
 	cosClient, err := cos.NewCosClient(h.App.Config)
 	if err != nil {

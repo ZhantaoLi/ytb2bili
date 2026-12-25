@@ -109,8 +109,8 @@ func (t *Task03Handler) getVideoSrtURL(videoID string) (string, error) {
 	videoURL := fmt.Sprintf("https://www.youtube.com/watch?v=%s", videoID)
 
 	// 尝试使用代理（如果配置了）
-	useProxy := t.App.Config != nil && t.App.Config.ProxyConfig != nil && 
-		t.App.Config.ProxyConfig.UseProxy && t.App.Config.ProxyConfig.ProxyHost != ""
+	proxyCfg := t.App.Config.GetProxyConfig()
+	useProxy := proxyCfg.UseProxy && strings.TrimSpace(proxyCfg.ProxyHost) != ""
 
 	if useProxy {
 		t.App.Logger.Info("🔄 尝试使用代理获取字幕URL...")
@@ -167,8 +167,8 @@ func (t *Task03Handler) fetchSrtURL(videoURL string, useProxy bool) (string, err
 // getSrtFile 获取字幕文件内容
 func (t *Task03Handler) getSrtFile(srtURL string) (*TranscriptData, error) {
 	// 尝试使用代理（如果配置了）
-	useProxy := t.App.Config != nil && t.App.Config.ProxyConfig != nil && 
-		t.App.Config.ProxyConfig.UseProxy && t.App.Config.ProxyConfig.ProxyHost != ""
+	proxyCfg := t.App.Config.GetProxyConfig()
+	useProxy := proxyCfg.UseProxy && strings.TrimSpace(proxyCfg.ProxyHost) != ""
 
 	if useProxy {
 		t.App.Logger.Info("🔄 尝试使用代理获取字幕内容...")
@@ -236,9 +236,9 @@ func (t *Task03Handler) fetchSrtContent(srtURL string, useProxy bool) (*Transcri
 func (t *Task03Handler) createHTTPClient(useProxy bool) *http.Client {
 	client := &http.Client{}
 
-	if useProxy && t.App.Config != nil && t.App.Config.ProxyConfig != nil && 
-		t.App.Config.ProxyConfig.UseProxy && t.App.Config.ProxyConfig.ProxyHost != "" {
-		proxyURL, err := url.Parse(t.App.Config.ProxyConfig.ProxyHost)
+	proxyCfg := t.App.Config.GetProxyConfig()
+	if useProxy && proxyCfg.UseProxy && strings.TrimSpace(proxyCfg.ProxyHost) != "" {
+		proxyURL, err := url.Parse(proxyCfg.ProxyHost)
 		if err == nil {
 			transport := &http.Transport{
 				Proxy: http.ProxyURL(proxyURL),
@@ -246,7 +246,7 @@ func (t *Task03Handler) createHTTPClient(useProxy bool) *http.Client {
 			client = &http.Client{
 				Transport: transport,
 			}
-			t.App.Logger.Infof("📡 使用代理: %s", t.App.Config.ProxyConfig.ProxyHost)
+			t.App.Logger.Infof("📡 使用代理: %s", proxyCfg.ProxyHost)
 		} else {
 			t.App.Logger.Warnf("⚠️ 代理URL解析失败: %v", err)
 		}

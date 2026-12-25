@@ -118,6 +118,7 @@ type DeepSeekConfigRequest struct {
 type DeepSeekConfigResponse struct {
 	Enabled   bool   `json:"enabled"`
 	ApiKey    string `json:"api_key"` // 为了安全只返回部分字符
+	HasApiKey bool   `json:"has_api_key"`
 	Model     string `json:"model"`
 	Endpoint  string `json:"endpoint"`
 	Timeout   int    `json:"timeout"`
@@ -168,6 +169,7 @@ func (h *ConfigHandler) getDeepSeekConfig(c *gin.Context) {
 		"data": DeepSeekConfigResponse{
 			Enabled:   cfgCopy.Enabled,
 			ApiKey:    maskApiKey(cfgCopy.ApiKey),
+			HasApiKey: cfgCopy.ApiKey != "",
 			Model:     cfgCopy.Model,
 			Endpoint:  cfgCopy.Endpoint,
 			Timeout:   cfgCopy.Timeout,
@@ -184,6 +186,20 @@ func (h *ConfigHandler) updateDeepSeekConfig(c *gin.Context) {
 			"code":    400,
 			"message": "Invalid request body: " + err.Error(),
 		})
+		return
+	}
+	if req.Endpoint != nil {
+		if err := validateServiceURL(*req.Endpoint, "DeepSeek endpoint"); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": err.Error()})
+			return
+		}
+	}
+	if req.Timeout != nil && *req.Timeout <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "timeout 必须大于 0"})
+		return
+	}
+	if req.MaxTokens != nil && *req.MaxTokens <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "max_tokens 必须大于 0"})
 		return
 	}
 
@@ -260,6 +276,7 @@ func (h *ConfigHandler) updateDeepSeekConfig(c *gin.Context) {
 		"data": DeepSeekConfigResponse{
 			Enabled:   snapshot.Enabled,
 			ApiKey:    maskApiKey(snapshot.ApiKey),
+			HasApiKey: snapshot.ApiKey != "",
 			Model:     snapshot.Model,
 			Endpoint:  snapshot.Endpoint,
 			Timeout:   snapshot.Timeout,

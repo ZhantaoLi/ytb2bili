@@ -700,10 +700,48 @@ func (h *ConfigHandler) getOpenAIConfig(c *gin.Context) {
 	})
 }
 
+func validateServiceURL(raw string, fieldName string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("%s 地址格式无效", fieldName)
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+	default:
+		return fmt.Errorf("%s 协议仅支持 http 或 https", fieldName)
+	}
+	if parsed.Host == "" {
+		return fmt.Errorf("%s 缺少主机名", fieldName)
+	}
+	return nil
+}
+
 func (h *ConfigHandler) updateOpenAIConfig(c *gin.Context) {
 	var req OpenAIConfigRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "Invalid request body: " + err.Error()})
+		return
+	}
+	if req.BaseURL != nil {
+		if err := validateServiceURL(*req.BaseURL, "OpenAI base_url"); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": err.Error()})
+			return
+		}
+	}
+	if req.Timeout != nil && *req.Timeout <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "timeout 必须大于 0"})
+		return
+	}
+	if req.MaxTokens != nil && *req.MaxTokens <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "max_tokens 必须大于 0"})
+		return
+	}
+	if req.Temperature != nil && (*req.Temperature < 0 || *req.Temperature > 2) {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "temperature 必须在 0 到 2 之间"})
 		return
 	}
 
@@ -795,6 +833,16 @@ func (h *ConfigHandler) updateDeepLXConfig(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "Invalid request body: " + err.Error()})
 		return
 	}
+	if req.Endpoint != nil {
+		if err := validateServiceURL(*req.Endpoint, "DeepLX endpoint"); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": err.Error()})
+			return
+		}
+	}
+	if req.Timeout != nil && *req.Timeout <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "timeout 必须大于 0"})
+		return
+	}
 
 	h.App.Config.Lock()
 	if h.App.Config.DeepLXConfig == nil {
@@ -872,6 +920,18 @@ func (h *ConfigHandler) updateGeminiConfig(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "Invalid request body: " + err.Error()})
 		return
 	}
+	if req.Timeout != nil && *req.Timeout <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "timeout 必须大于 0"})
+		return
+	}
+	if req.MaxTokens != nil && *req.MaxTokens <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "max_tokens 必须大于 0"})
+		return
+	}
+	if req.VideoSampleFrames != nil && *req.VideoSampleFrames < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "video_sample_frames 不能小于 0"})
+		return
+	}
 
 	h.App.Config.Lock()
 	if h.App.Config.GeminiConfig == nil {
@@ -939,12 +999,7 @@ func (h *ConfigHandler) updateGeminiConfig(c *gin.Context) {
 }
 
 func (h *ConfigHandler) getWhisperConfig(c *gin.Context) {
-	h.App.Config.RLock()
-	var cfg types.WhisperConfig
-	if h.App.Config.WhisperConfig != nil {
-		cfg = *h.App.Config.WhisperConfig
-	}
-	h.App.Config.RUnlock()
+	cfg := h.App.Config.GetWhisperConfig()
 
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
@@ -962,6 +1017,10 @@ func (h *ConfigHandler) updateWhisperConfig(c *gin.Context) {
 	var req WhisperConfigRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "Invalid request body: " + err.Error()})
+		return
+	}
+	if req.Threads != nil && *req.Threads < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "threads 不能小于 0"})
 		return
 	}
 
@@ -1012,11 +1071,8 @@ func (h *ConfigHandler) updateWhisperConfig(c *gin.Context) {
 }
 
 func (h *ConfigHandler) getBilibiliConfig(c *gin.Context) {
-	h.App.Config.RLock()
-	var cfg types.BilibiliConfig
-	if h.App.Config.BilibiliConfig != nil {
-		cfg = *h.App.Config.BilibiliConfig
-	} else {
+	cfg := h.App.Config.GetBilibiliConfig()
+	if cfg.Copyright == 0 && cfg.Tid == 0 && cfg.Dynamic == "" {
 		cfg = types.BilibiliConfig{
 			Copyright:     1,
 			NoReprint:     1,
@@ -1025,7 +1081,6 @@ func (h *ConfigHandler) getBilibiliConfig(c *gin.Context) {
 			UpCloseReward: 1,
 		}
 	}
-	h.App.Config.RUnlock()
 
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
@@ -1053,6 +1108,38 @@ func (h *ConfigHandler) updateBilibiliConfig(c *gin.Context) {
 	var req BilibiliConfigRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "Invalid request body: " + err.Error()})
+		return
+	}
+	if req.Copyright != nil && *req.Copyright != 1 && *req.Copyright != 2 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "copyright 仅支持 1（自制）或 2（转载）"})
+		return
+	}
+	if req.NoReprint != nil && *req.NoReprint != 0 && *req.NoReprint != 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "no_reprint 仅支持 0 或 1"})
+		return
+	}
+	if req.Tid != nil && *req.Tid <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "tid 必须大于 0"})
+		return
+	}
+	if req.OpenElec != nil && *req.OpenElec != 0 && *req.OpenElec != 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "open_elec 仅支持 0 或 1"})
+		return
+	}
+	if req.SelectionReserve != nil && *req.SelectionReserve < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "selection_reserve 不能小于 0"})
+		return
+	}
+	if req.UpSelectionReply != nil && *req.UpSelectionReply != 0 && *req.UpSelectionReply != 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "up_selection_reply 仅支持 0 或 1"})
+		return
+	}
+	if req.UpCloseReply != nil && *req.UpCloseReply != 0 && *req.UpCloseReply != 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "up_close_reply 仅支持 0 或 1"})
+		return
+	}
+	if req.UpCloseReward != nil && *req.UpCloseReward != 0 && *req.UpCloseReward != 1 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "up_close_reward 仅支持 0 或 1"})
 		return
 	}
 

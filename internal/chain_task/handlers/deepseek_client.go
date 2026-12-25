@@ -75,6 +75,11 @@ func NewDeepSeekClient(apiKey string) *DeepSeekClient {
 
 // NewDeepSeekClientWithConfig 根据 DeepSeekTransConfig 创建客户端，尊重自定义 endpoint/model/timeout/max_tokens
 func NewDeepSeekClientWithConfig(cfg types.DeepSeekTransConfig) *DeepSeekClient {
+	return NewDeepSeekClientWithConfigAndProxy(cfg, types.ProxyConfig{})
+}
+
+// NewDeepSeekClientWithConfigAndProxy 创建尊重 ProxyConfig 的 DeepSeek 客户端。
+func NewDeepSeekClientWithConfigAndProxy(cfg types.DeepSeekTransConfig, proxyCfg types.ProxyConfig) *DeepSeekClient {
 	baseURL := strings.TrimSpace(cfg.Endpoint)
 	if baseURL == "" {
 		baseURL = "https://api.deepseek.com/v1/chat/completions"
@@ -100,9 +105,7 @@ func NewDeepSeekClientWithConfig(cfg types.DeepSeekTransConfig) *DeepSeekClient 
 		MaxTokens:  maxTokens,
 		MaxRetries: 3,
 		RetryDelay: 2 * time.Second,
-		Client: &http.Client{
-			Timeout: timeout,
-		},
+		Client:     newProxyAwareHTTPClient(proxyCfg, baseURL, timeout),
 	}
 }
 

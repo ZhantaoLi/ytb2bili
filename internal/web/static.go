@@ -42,17 +42,16 @@ func (h *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 对于 SPA 路由，优先解析真实文件或目录 index.html，避免 embed.FS 因尾部斜杠报错回退到首页
 	if !strings.HasPrefix(path, "api/") && !strings.HasPrefix(path, "_next/") {
 		if info, err := fs.Stat(h.fs, path); err != nil {
-			// 文件不存在，优先尝试 <path>/index.html，其次 <path>.html，最后回退到根 index.html
+			// 文件不存在：带后缀的静态资源直接返回 404，避免把 missing.js/favicon.ico 回退成 index.html
 			dirIndex := path + "/index.html"
 			htmlPath := path + ".html"
 			if _, dirErr := fs.Stat(h.fs, dirIndex); dirErr == nil {
 				path = dirIndex
-			} else if !strings.HasSuffix(path, ".html") && !strings.Contains(path, ".") {
-				if _, htmlErr := fs.Stat(h.fs, htmlPath); htmlErr == nil {
-					path = htmlPath
-				} else {
-					path = "index.html"
-				}
+			} else if strings.Contains(filepath.Base(path), ".") {
+				http.NotFound(w, r)
+				return
+			} else if _, htmlErr := fs.Stat(h.fs, htmlPath); htmlErr == nil {
+				path = htmlPath
 			} else {
 				path = "index.html"
 			}
@@ -61,8 +60,15 @@ func (h *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if _, dirErr := fs.Stat(h.fs, dirIndex); dirErr == nil {
 				path = dirIndex
 			} else {
-				path = "index.html"
+				http.NotFound(w, r)
+				return
 			}
+		}
+	} else {
+		// 对 _next/ 等静态资源先确认文件存在，避免提前写死 Content-Type 后返回 404
+		if info, err := fs.Stat(h.fs, path); err != nil || info.IsDir() {
+			http.NotFound(w, r)
+			return
 		}
 	}
 

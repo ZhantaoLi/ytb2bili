@@ -98,11 +98,6 @@ export const authApi = {
     return api.get('/auth/qrcode');
   },
 
-  // 检查登录状态
-  checkLoginStatus: (authCode: string): Promise<ApiResponse<LoginStatus>> => {
-    return api.post('/auth/check', { auth_code: authCode });
-  },
-
   // 获取当前用户状态
   getUserStatus: (): Promise<ApiResponse<LoginStatus>> => {
     return api.get('/auth/status');
@@ -146,27 +141,9 @@ export const videoApi = {
     return api.post('/submit', data);
   },
 
-  // 验证视频上传
-  validateUpload: (videoId: string): Promise<ApiResponse<UploadValidation>> => {
-    return api.post('/upload/validate', { video_id: videoId });
-  },
-
   // 删除视频
   deleteVideo: (id: number): Promise<ApiResponse> => {
     return api.delete(`/videos/${id}`);
-  },
-};
-
-// 字幕相关 API
-export const subtitleApi = {
-  // 获取视频字幕
-  getSubtitles: (videoId: string): Promise<ApiResponse<any>> => {
-    return api.get(`/subtitles/${videoId}`);
-  },
-
-  // 更新字幕
-  updateSubtitles: (videoId: string, subtitles: any): Promise<ApiResponse> => {
-    return api.put(`/subtitles/${videoId}`, { subtitles });
   },
 };
 

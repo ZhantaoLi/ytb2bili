@@ -1,16 +1,9 @@
 "use client";
 
-import { useState } from 'react';
 import ScheduleManager from '@/components/schedule/ScheduleManager';
 import { Clock } from 'lucide-react';
 
 export default function SchedulePage() {
-  const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null);
-
-  const handleVideoSelect = (videoId: string) => {
-    setSelectedVideoId(videoId);
-  };
-
   return (
       <div className="glass-panel rounded-2xl">
         <div className="p-4 md:p-6 border-b border-zinc-200/70 dark:border-zinc-800/80">
@@ -21,7 +14,7 @@ export default function SchedulePage() {
         </div>
         
         <div className="p-4 md:p-6">
-          <ScheduleManager onVideoSelect={handleVideoSelect} />
+          <ScheduleManager onVideoSelect={() => {}} />
         </div>
       </div>
   );

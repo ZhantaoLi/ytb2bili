@@ -235,7 +235,8 @@ func (h *ChainTaskHandler) RunTaskChain(video models2.TbVideo) {
 	chain.AddTask(h.wrapTaskWithStepTracking(extractAudioTask, video.VideoId))
 
 	// 任务3: 使用 B站必剪 转录生成字幕（如果启用）
-	useBcut := h.App.Config.WhisperConfig != nil && h.App.Config.WhisperConfig.Enabled
+	whisperCfg := h.App.Config.GetWhisperConfig()
+	useBcut := whisperCfg.Enabled
 	if err := h.TaskStepService.SkipTaskStepIfPending(video.VideoId, subtitleBranchStepToSkip(useBcut), "subtitle branch not selected"); err != nil {
 		h.App.Logger.Warnf("标记未执行字幕分支失败: %v", err)
 	}
@@ -246,7 +247,7 @@ func (h *ChainTaskHandler) RunTaskChain(video models2.TbVideo) {
 			h.App,
 			stateManager,
 			h.App.CosClient,
-			h.App.Config.WhisperConfig.Language,
+			whisperCfg.Language,
 		)
 		chain.AddTask(h.wrapTaskWithStepTracking(whisperTask, video.VideoId))
 	} else {
@@ -333,7 +334,8 @@ func (h *ChainTaskHandler) RunSingleTaskStep(videoID, stepName string) error {
 	// 创建状态管理器
 	stateManager := manager.NewStateManager(video.Id, video.VideoId, currentDir, video.CreatedAt)
 
-	useBcut := h.App.Config.WhisperConfig != nil && h.App.Config.WhisperConfig.Enabled
+	whisperCfg := h.App.Config.GetWhisperConfig()
+	useBcut := whisperCfg.Enabled
 	if stepName == subtitleBranchStepToSkip(useBcut) {
 		if err := h.TaskStepService.SkipTaskStepIfPending(videoID, stepName, "subtitle branch not selected"); err != nil {
 			return fmt.Errorf("标记未执行字幕分支失败: %v", err)
@@ -453,13 +455,14 @@ func (h *ChainTaskHandler) buildSingleTaskStep(stepName string, stateManager *ma
 	case "分离音频":
 		return handlers.NewExtractAudio("分离音频", h.App, stateManager, h.App.CosClient), nil
 	case "B站必剪转录", "Whisper转录":
-		if h.App.Config.WhisperConfig != nil && h.App.Config.WhisperConfig.Enabled {
+		whisperCfg := h.App.Config.GetWhisperConfig()
+		if whisperCfg.Enabled {
 			return handlers.NewBcutHandler(
 				"B站必剪转录",
 				h.App,
 				stateManager,
 				h.App.CosClient,
-				h.App.Config.WhisperConfig.Language,
+				whisperCfg.Language,
 			), nil
 		}
 		return nil, fmt.Errorf("B站必剪 未启用或配置不完整")

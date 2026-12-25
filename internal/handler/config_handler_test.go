@@ -209,3 +209,62 @@ func TestProxyTestParsesChunkedBody(t *testing.T) {
 		t.Fatalf("expected invalid scheme message from chunked body, got %s", rec.Body.String())
 	}
 }
+
+func TestConfigValidationReturns400AndDeepSeekHasApiKey(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg := types.NewDefaultConfig()
+	cfg.Path = filepath.Join(tmpDir, "config.toml")
+	cfg.DeepSeekTransConfig = &types.DeepSeekTransConfig{
+		Enabled:   true,
+		ApiKey:    "sk-test-123456",
+		Model:     "deepseek-chat",
+		Endpoint:  "https://api.deepseek.com",
+		Timeout:   60,
+		MaxTokens: 4000,
+	}
+
+	app := core.NewServer(cfg, zap.NewNop().Sugar())
+	app.Init(nil)
+	NewConfigHandler(app).RegisterRoutes(app)
+
+	cases := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPut, "/api/v1/config/deepseek", `{"endpoint":"ftp://bad.host"}`},
+		{http.MethodPut, "/api/v1/config/openai", `{"temperature":3}`},
+		{http.MethodPut, "/api/v1/config/openai", `{"base_url":"file:///etc/passwd"}`},
+		{http.MethodPut, "/api/v1/config/deeplx", `{"timeout":0}`},
+		{http.MethodPut, "/api/v1/config/gemini", `{"max_tokens":-1}`},
+		{http.MethodPut, "/api/v1/config/whisper", `{"threads":-2}`},
+		{http.MethodPut, "/api/v1/config/bilibili", `{"copyright":9}`},
+		{http.MethodPut, "/api/v1/config/bilibili", `{"tid":0}`},
+	}
+
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		app.Engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s %s %s: status = %d, want 400 (body=%s)", tc.method, tc.path, tc.body, rec.Code, rec.Body.String())
+		}
+	}
+
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/config/deepseek", nil)
+	getRec := httptest.NewRecorder()
+	app.Engine.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET deepseek status = %d", getRec.Code)
+	}
+	var env struct {
+		Data DeepSeekConfigResponse `json:"data"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode deepseek GET: %v", err)
+	}
+	if !env.Data.HasApiKey {
+		t.Fatalf("expected has_api_key=true, got %+v", env.Data)
+	}
+}
