@@ -39,6 +39,26 @@ func TestExtractVideoID(t *testing.T) {
 			want:  "BV1xx411c7mD",
 		},
 		{
+			name:  "douyin video url",
+			input: "https://www.douyin.com/video/7400123456789012345",
+			want:  "dy_7400123456789012345",
+		},
+		{
+			name:  "douyin short share url",
+			input: "https://v.douyin.com/iRNBho6u/",
+			want:  "dy_iRNBho6u",
+		},
+		{
+			name:  "iesdouyin share url",
+			input: "https://www.iesdouyin.com/share/video/7400123456789012345/",
+			want:  "dy_7400123456789012345",
+		},
+		{
+			name:  "douyin modal_id url",
+			input: "https://www.douyin.com/discover?modal_id=7400999888777666555",
+			want:  "dy_7400999888777666555",
+		},
+		{
 			name:  "invalid url returns empty instead of unknown",
 			input: "://bad-url",
 			want:  "",

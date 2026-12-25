@@ -19,6 +19,7 @@ import (
 	"github.com/ZhantaoLi/ytb2bili/internal/core"
 	"github.com/ZhantaoLi/ytb2bili/internal/core/services"
 	"github.com/ZhantaoLi/ytb2bili/pkg/cos"
+	"github.com/ZhantaoLi/ytb2bili/pkg/tikhub"
 	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
 	"gorm.io/gorm"
 )
@@ -187,24 +188,29 @@ func (t *DownloadVideo) getVideoURL() string {
 	return fmt.Sprintf("https://www.youtube.com/watch?v=%s", videoID)
 }
 
-func (t *DownloadVideo) Execute(context map[string]interface{}) bool {
+func (t *DownloadVideo) Execute(taskCtx map[string]interface{}) bool {
 	t.App.Logger.Info("========================================")
 	t.App.Logger.Info("DownloadVideo Handler Version: with-cookies-support-v3") // 版本标记
 	t.App.Logger.Infof("开始下载视频: %s", t.StateManager.VideoID)
 	t.App.Logger.Info("========================================")
 
+	// 0. 抖音链接直链解析与分片下载（免 TikHub Key，跳过 yt-dlp）
+	if douyinURL := t.resolveDouyinURL(); douyinURL != "" {
+		return t.executeDouyinDownload(douyinURL, taskCtx)
+	}
+
 	// 1. 查找 yt-dlp 可执行文件
 	ytdlpPath, err := t.findYtDlp()
 	if err != nil {
 		t.App.Logger.Errorf("❌ %v", err)
-		context["error"] = err.Error()
+		taskCtx["error"] = err.Error()
 		return false
 	}
 
 	// 2. 确保下载目录存在
 	if err := os.MkdirAll(t.StateManager.CurrentDir, 0755); err != nil {
 		t.App.Logger.Errorf("❌ 创建下载目录失败: %v", err)
-		context["error"] = err.Error()
+		taskCtx["error"] = err.Error()
 		return false
 	}
 
@@ -216,7 +222,7 @@ func (t *DownloadVideo) Execute(context map[string]interface{}) bool {
 	// 第一次尝试：使用代理（如果配置了）
 	if useProxy {
 		t.App.Logger.Info("🔄 尝试使用代理下载...")
-		if t.executeDownload(ytdlpPath, videoURL, true, context) {
+		if t.executeDownload(ytdlpPath, videoURL, true, taskCtx) {
 			return true
 		}
 		t.App.Logger.Warn("⚠️ 代理下载失败，尝试不使用代理重试...")
@@ -224,7 +230,73 @@ func (t *DownloadVideo) Execute(context map[string]interface{}) bool {
 
 	// 第二次尝试：不使用代理
 	t.App.Logger.Info("🔄 尝试不使用代理下载...")
-	return t.executeDownload(ytdlpPath, videoURL, false, context)
+	return t.executeDownload(ytdlpPath, videoURL, false, taskCtx)
+}
+
+func isDouyinURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.Contains(lower, "douyin.com") || strings.Contains(lower, "iesdouyin.com")
+}
+
+func (t *DownloadVideo) resolveDouyinURL() string {
+	videoID := strings.TrimSpace(t.StateManager.VideoID)
+	if isDouyinURL(videoID) {
+		return videoID
+	}
+	if t.SavedVideoService != nil && videoID != "" {
+		if savedVideo, err := t.SavedVideoService.GetVideoByVideoID(videoID); err == nil && savedVideo != nil {
+			if isDouyinURL(savedVideo.URL) {
+				return strings.TrimSpace(savedVideo.URL)
+			}
+		}
+	}
+	if strings.HasPrefix(videoID, "dy_") {
+		id := strings.TrimPrefix(videoID, "dy_")
+		if id != "" {
+			return "https://www.douyin.com/video/" + id
+		}
+	}
+	return ""
+}
+
+func (t *DownloadVideo) executeDouyinDownload(shareURL string, taskCtx map[string]interface{}) bool {
+	t.App.Logger.Infof("🎵 检测到抖音链接，使用直链无水印下载: %s", shareURL)
+	if err := os.MkdirAll(t.StateManager.CurrentDir, 0755); err != nil {
+		t.App.Logger.Errorf("❌ 创建下载目录失败: %v", err)
+		taskCtx["error"] = err.Error()
+		return false
+	}
+
+	resolver := tikhub.NewDirectResolver(t.App.Logger.Desugar())
+	downloader := tikhub.NewDirectDownloader(resolver, t.App.Logger.Desugar())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	result, err := downloader.Download(ctx, tikhub.DownloadRequest{
+		ShareURL:  shareURL,
+		FileName:  t.StateManager.VideoID,
+		OutputDir: t.StateManager.CurrentDir,
+	})
+	if err != nil {
+		t.App.Logger.Errorf("❌ 抖音视频下载失败: %v", err)
+		taskCtx["error"] = "抖音视频下载失败: " + err.Error()
+		return false
+	}
+
+	taskCtx["downloaded_file"] = result.FilePath
+	t.App.Logger.Infof("✓ 抖音视频下载成功: %s (%d bytes)", result.FilePath, result.FileSize)
+	if strings.TrimSpace(result.Title) != "" {
+		taskCtx["original_title"] = result.Title
+		if t.SavedVideoService != nil {
+			if savedVideo, getErr := t.SavedVideoService.GetVideoByVideoID(t.StateManager.VideoID); getErr == nil && savedVideo != nil {
+				savedVideo.Title = result.Title
+				if updErr := t.SavedVideoService.UpdateVideo(savedVideo); updErr != nil {
+					t.App.Logger.Warnf("⚠️ 保存抖音视频标题失败: %v", updErr)
+				}
+			}
+		}
+	}
+	return true
 }
 
 // executeDownload 执行实际的下载操作

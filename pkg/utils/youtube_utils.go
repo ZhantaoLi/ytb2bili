@@ -119,6 +119,33 @@ func ExtractVideoID(videoURL string) string {
 		return videoId
 	} else if strings.Contains(host, "bilibili.com") || strings.Contains(host, "b23.tv") {
 		return extractBiliVideoID(videoURL)
+	} else if strings.Contains(host, "douyin.com") || strings.Contains(host, "iesdouyin.com") {
+		return extractDouyinVideoID(parsedURL)
 	}
 	return ""
+}
+
+func extractDouyinVideoID(parsedURL *url.URL) string {
+	if modalID := strings.TrimSpace(parsedURL.Query().Get("modal_id")); modalID != "" && safeVideoIDRegexp.MatchString(modalID) {
+		return "dy_" + modalID
+	}
+	parts := strings.Split(strings.Trim(parsedURL.Path, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		return ""
+	}
+	var rawID string
+	for i := 0; i < len(parts)-1; i++ {
+		if parts[i] == "video" {
+			rawID = parts[i+1]
+			break
+		}
+	}
+	if rawID == "" {
+		rawID = parts[len(parts)-1]
+	}
+	rawID = strings.TrimSpace(strings.TrimRight(rawID, ".,;!?"))
+	if rawID == "" || !safeVideoIDRegexp.MatchString(rawID) {
+		return ""
+	}
+	return "dy_" + rawID
 }

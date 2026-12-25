@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -131,5 +132,71 @@ func assertContextErrorContains(t *testing.T, context map[string]interface{}, wa
 	}
 	if !strings.Contains(got, want) {
 		t.Fatalf("context[error] = %q, want substring %q", got, want)
+	}
+}
+
+func TestMapSubtitleUploadLanguage(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"zh-CN", "zh"},
+		{"zh-Hans", "zh"},
+		{"zh", "zh"},
+		{"zh-TW", "zh-TW"},
+		{"en-US", "en"},
+		{"en", "en"},
+	}
+	for _, tc := range tests {
+		if got := mapSubtitleUploadLanguage(tc.input); got != tc.want {
+			t.Fatalf("mapSubtitleUploadLanguage(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
+type stubSubtitleUploader struct {
+	calls     []string
+	errByLang map[string]error
+}
+
+func (s *stubSubtitleUploader) UploadSubtitle(_ string, _ string, language string) error {
+	s.calls = append(s.calls, language)
+	if s.errByLang == nil {
+		return nil
+	}
+	return s.errByLang[language]
+}
+
+func TestUploadSubtitleWithFallbackRetriesInvalidLanguage(t *testing.T) {
+	task := &UploadSubtitleToBilibili{App: &core.AppServer{Logger: zap.NewNop().Sugar()}}
+	uploader := &stubSubtitleUploader{
+		errByLang: map[string]error{
+			"zh-CN": errors.New("save subtitle info failed: code=79011, message=不合法的语言"),
+		},
+	}
+
+	if err := task.uploadSubtitleWithFallback(uploader, "BV1test123", "/tmp/test.srt", "zh-CN"); err != nil {
+		t.Fatalf("expected fallback retry to succeed, got %v", err)
+	}
+	if len(uploader.calls) != 2 || uploader.calls[0] != "zh-CN" || uploader.calls[1] != "zh" {
+		t.Fatalf("unexpected upload call sequence: %+v", uploader.calls)
+	}
+}
+
+func TestUploadSubtitleWithFallbackDoesNotRetryOtherErrors(t *testing.T) {
+	task := &UploadSubtitleToBilibili{App: &core.AppServer{Logger: zap.NewNop().Sugar()}}
+	wantErr := errors.New("network timeout")
+	uploader := &stubSubtitleUploader{
+		errByLang: map[string]error{
+			"zh": wantErr,
+		},
+	}
+
+	err := task.uploadSubtitleWithFallback(uploader, "BV1test123", "/tmp/test.srt", "zh")
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("expected original error, got %v", err)
+	}
+	if len(uploader.calls) != 1 || uploader.calls[0] != "zh" {
+		t.Fatalf("unexpected upload call sequence: %+v", uploader.calls)
 	}
 }

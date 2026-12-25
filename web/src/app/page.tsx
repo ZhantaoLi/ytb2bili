@@ -73,7 +73,8 @@ export default function HomePage() {
   // 检测视频平台类型
   const detectPlatform = (url: string) => {
     if (url.includes('youtube.com') || url.includes('youtu.be')) return 'YouTube';
-    if (url.includes('bilibili.com')) return 'Bilibili';
+    if (url.includes('bilibili.com') || url.includes('b23.tv')) return 'Bilibili';
+    if (url.includes('douyin.com') || url.includes('iesdouyin.com')) return '抖音';
     if (url.includes('twitter.com') || url.includes('x.com')) return 'Twitter/X';
     if (url.includes('tiktok.com')) return 'TikTok';
     if (url.includes('instagram.com')) return 'Instagram';
@@ -322,7 +323,7 @@ export default function HomePage() {
                     </div>
                     <div className="flex items-center space-x-3 bg-white dark:bg-zinc-800/60 backdrop-blur-sm px-4 py-3 rounded-lg hover:bg-white dark:hover:bg-zinc-700/80 transition-colors">
                       <Video className="w-5 h-5 text-purple-600" />
-                      <span className="text-sm font-medium text-gray-700 dark:text-gray-300">TikTok</span>
+                      <span className="text-sm font-medium text-gray-700 dark:text-gray-300">TikTok / 抖音</span>
                     </div>
                   </div>
                 </div>

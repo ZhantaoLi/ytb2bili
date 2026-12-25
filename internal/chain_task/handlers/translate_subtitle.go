@@ -140,11 +140,11 @@ func (t *TranslateSubtitle) Execute(context map[string]interface{}) bool {
 
 	// 4. 执行并发翻译
 	totalGroups := (len(texts) + t.GroupSize - 1) / t.GroupSize
-	t.App.Logger.Infof("� 开始并发翻译，每组 %d 句，共 %d 组，并发数: %d", t.GroupSize, totalGroups, t.MaxWorkers)
+	t.App.Logger.Infof("开始并发翻译，每组 %d 句，共 %d 组，并发数: %d", t.GroupSize, totalGroups, t.MaxWorkers)
 
-	translatedTexts, err := t.translateTextsInGroupsConcurrent(texts)
+	translatedTexts, err := t.translateTextsInGroupsWithCheckpoint(enSRTPath, texts)
 	if err != nil {
-		t.App.Logger.Errorf("❌ 翻译失败: %v", err)
+		t.App.Logger.Errorf("❌ 翻译失败（已完成分段已写入断点文件，重试可续翻）: %v", err)
 		context["error"] = t.getTranslationError(err)
 		return false
 	}
@@ -159,6 +159,7 @@ func (t *TranslateSubtitle) Execute(context map[string]interface{}) bool {
 		context["error"] = "保存翻译字幕文件失败，请检查磁盘空间和文件权限"
 		return false
 	}
+	t.removeTranslationCheckpoint()
 
 	// 7. 字幕质量校验和优化
 	optimizedPath, validationResult, err := t.validateAndOptimizeSubtitles(enSRTPath, zhSRTPath)
@@ -211,6 +212,7 @@ func (t *TranslateSubtitle) findSourceSRTPath() (string, error) {
 	candidates := []string{
 		t.StateManager.OriginalSRT,
 		filepath.Join(t.StateManager.CurrentDir, "en.srt"),
+		filepath.Join(t.StateManager.CurrentDir, fmt.Sprintf("%s.en.srt", t.StateManager.VideoID)),
 		filepath.Join(t.StateManager.CurrentDir, fmt.Sprintf("%s.srt", t.StateManager.VideoID)),
 	}
 
@@ -299,43 +301,157 @@ func (t *TranslateSubtitle) generateTranslatedSRTContent(entries []SRTEntry, tra
 	return builder.String()
 }
 
-// translateTextsInGroupsConcurrent 并发分组翻译文本
+const translationCheckpointFile = "zh.translate.checkpoint.json"
+
+type translationCheckpoint struct {
+	SourceSRT  string           `json:"source_srt"`
+	GroupSize  int              `json:"group_size"`
+	TotalCount int              `json:"total_count"`
+	Completed  map[int][]string `json:"completed"`
+}
+
+func (t *TranslateSubtitle) checkpointPath() string {
+	if t.StateManager == nil || strings.TrimSpace(t.StateManager.CurrentDir) == "" {
+		return ""
+	}
+	return filepath.Join(t.StateManager.CurrentDir, translationCheckpointFile)
+}
+
+func (t *TranslateSubtitle) loadTranslationCheckpoint(sourcePath string, groupSize, totalCount int) map[int][]string {
+	cpPath := t.checkpointPath()
+	if cpPath == "" {
+		return map[int][]string{}
+	}
+	data, err := os.ReadFile(cpPath)
+	if err != nil {
+		return map[int][]string{}
+	}
+	var cp translationCheckpoint
+	if err := json.Unmarshal(data, &cp); err != nil {
+		return map[int][]string{}
+	}
+	if cp.SourceSRT != sourcePath || cp.GroupSize != groupSize || cp.TotalCount != totalCount || len(cp.Completed) == 0 {
+		return map[int][]string{}
+	}
+	return cp.Completed
+}
+
+func (t *TranslateSubtitle) saveTranslationCheckpoint(sourcePath string, groupSize, totalCount int, completed map[int][]string) {
+	cpPath := t.checkpointPath()
+	if cpPath == "" {
+		return
+	}
+	payload, err := json.Marshal(translationCheckpoint{
+		SourceSRT:  sourcePath,
+		GroupSize:  groupSize,
+		TotalCount: totalCount,
+		Completed:  completed,
+	})
+	if err != nil {
+		return
+	}
+	tmpPath := cpPath + ".tmp"
+	if err := os.WriteFile(tmpPath, payload, 0644); err != nil {
+		return
+	}
+	_ = os.Rename(tmpPath, cpPath)
+}
+
+func (t *TranslateSubtitle) removeTranslationCheckpoint() {
+	if cpPath := t.checkpointPath(); cpPath != "" {
+		_ = os.Remove(cpPath)
+	}
+}
+
+// translateTextsInGroupsConcurrent 并发分组翻译文本（无检查点入口）
 func (t *TranslateSubtitle) translateTextsInGroupsConcurrent(texts []string) ([]string, error) {
-	totalGroups := (len(texts) + t.GroupSize - 1) / t.GroupSize
+	return t.translateTextsInGroupsWithFunc("", texts, t.translateGroupSimple)
+}
+
+// translateTextsInGroupsWithCheckpoint 并发分组翻译文本并按组持久化断点
+func (t *TranslateSubtitle) translateTextsInGroupsWithCheckpoint(sourcePath string, texts []string) ([]string, error) {
+	return t.translateTextsInGroupsWithFunc(sourcePath, texts, t.translateGroupSimple)
+}
+
+func (t *TranslateSubtitle) translateTextsInGroupsWithFunc(sourcePath string, texts []string, translateFn func([]string) ([]string, error)) ([]string, error) {
+	groupSize := t.GroupSize
+	if groupSize <= 0 {
+		groupSize = 10
+	}
+	totalGroups := (len(texts) + groupSize - 1) / groupSize
 	results := make([][]string, totalGroups)
 
-	// 创建工作池
+	completed := map[int][]string{}
+	if sourcePath != "" {
+		completed = t.loadTranslationCheckpoint(sourcePath, groupSize, len(texts))
+	}
+
 	type translateTask struct {
 		groupIndex int
 		texts      []string
 	}
 
-	taskChannel := make(chan translateTask, totalGroups)
+	pending := make([]translateTask, 0, totalGroups)
+	reusedCount := 0
+	for i := 0; i < len(texts); i += groupSize {
+		end := i + groupSize
+		if end > len(texts) {
+			end = len(texts)
+		}
+		groupIdx := i / groupSize
+		expectedLen := end - i
+		if cached, ok := completed[groupIdx]; ok && len(cached) == expectedLen {
+			results[groupIdx] = cached
+			reusedCount++
+			continue
+		}
+		pending = append(pending, translateTask{
+			groupIndex: groupIdx,
+			texts:      texts[i:end],
+		})
+	}
+	if reusedCount > 0 && t.App != nil && t.App.Logger != nil {
+		t.App.Logger.Infof("♻️ 从断点恢复了 %d/%d 组已翻译字幕", reusedCount, totalGroups)
+	}
+	if len(pending) == 0 {
+		var allTranslated []string
+		for _, groupResult := range results {
+			allTranslated = append(allTranslated, groupResult...)
+		}
+		return allTranslated, nil
+	}
+
+	taskChannel := make(chan translateTask, len(pending))
 	resultChannel := make(chan struct {
 		groupIndex int
 		result     []string
 		err        error
-	}, totalGroups)
+	}, len(pending))
 
-	// 启动工作者
 	var wg sync.WaitGroup
 	workerCount := t.MaxWorkers
-	if workerCount > totalGroups {
-		workerCount = totalGroups
+	if workerCount <= 0 {
+		workerCount = 1
+	}
+	if workerCount > len(pending) {
+		workerCount = len(pending)
 	}
 
 	for i := 0; i < workerCount; i++ {
 		wg.Add(1)
 		go func(workerID int) {
 			defer wg.Done()
-			t.App.Logger.Debugf("🔧 启动翻译工作者 %d", workerID)
+			if t.App != nil && t.App.Logger != nil {
+				t.App.Logger.Debugf("🔧 启动翻译工作者 %d", workerID)
+			}
 
 			for task := range taskChannel {
-				t.App.Logger.Infof("⏳ 工作者 %d 处理第 %d/%d 组 (%d句)",
-					workerID, task.groupIndex+1, totalGroups, len(task.texts))
+				if t.App != nil && t.App.Logger != nil {
+					t.App.Logger.Infof("⏳ 工作者 %d 处理第 %d/%d 组 (%d句)",
+						workerID, task.groupIndex+1, totalGroups, len(task.texts))
+				}
 
-				// 使用简化的翻译方法
-				translated, err := t.translateGroupSimple(task.texts)
+				translated, err := translateFn(task.texts)
 
 				resultChannel <- struct {
 					groupIndex int
@@ -350,44 +466,38 @@ func (t *TranslateSubtitle) translateTextsInGroupsConcurrent(texts []string) ([]
 		}(i)
 	}
 
-	// 分发任务
 	go func() {
-		for i := 0; i < len(texts); i += t.GroupSize {
-			end := i + t.GroupSize
-			if end > len(texts) {
-				end = len(texts)
-			}
-
-			taskChannel <- translateTask{
-				groupIndex: i / t.GroupSize,
-				texts:      texts[i:end],
-			}
+		for _, task := range pending {
+			taskChannel <- task
 		}
 		close(taskChannel)
 	}()
 
-	// 收集结果
 	go func() {
 		wg.Wait()
 		close(resultChannel)
 	}()
 
-	// 处理结果
 	var lastErr error
 	for result := range resultChannel {
 		if result.err != nil {
-			t.App.Logger.Errorf("❌ 第 %d 组翻译失败: %v", result.groupIndex+1, result.err)
+			if t.App != nil && t.App.Logger != nil {
+				t.App.Logger.Errorf("❌ 第 %d 组翻译失败: %v", result.groupIndex+1, result.err)
+			}
 			lastErr = result.err
 			continue
 		}
 		results[result.groupIndex] = result.result
+		if sourcePath != "" {
+			completed[result.groupIndex] = result.result
+			t.saveTranslationCheckpoint(sourcePath, groupSize, len(texts), completed)
+		}
 	}
 
 	if lastErr != nil {
 		return nil, lastErr
 	}
 
-	// 合并结果
 	var allTranslated []string
 	for _, groupResult := range results {
 		allTranslated = append(allTranslated, groupResult...)
