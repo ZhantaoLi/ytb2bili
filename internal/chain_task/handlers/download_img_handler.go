@@ -35,6 +35,12 @@ func NewDownloadImgHandler(name string, app *core.AppServer, stateManager *manag
 }
 
 func (t *DownloadImgHandler) Execute(context map[string]interface{}) bool {
+	if t.StateManager != nil && (strings.HasPrefix(t.StateManager.VideoID, "dy_") || strings.HasPrefix(t.StateManager.VideoID, "BV")) {
+		if t.App != nil && t.App.Logger != nil {
+			t.App.Logger.Infof("⏭️ 非 YouTube 视频 (%s) 跳过 YouTube 封面下载，后续将使用视频截图或默认封面", t.StateManager.VideoID)
+		}
+		return true
+	}
 
 	opt := utils.DownloadOptions{
 		SavePath:         t.StateManager.CurrentDir,

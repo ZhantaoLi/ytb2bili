@@ -123,6 +123,15 @@ type DownloadResult struct {
 	ResolvedShareURL string `json:"resolved_share_url,omitempty"`
 }
 
+func firstNonEmptyURL(urls []string) string {
+	for _, u := range urls {
+		if trimmed := strings.TrimSpace(u); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
 func selectBestDouyinVideoURL(info *DouyinVideoInfo) (string, error) {
 	if info == nil {
 		return "", fmt.Errorf("douyin video info is nil")
@@ -131,12 +140,13 @@ func selectBestDouyinVideoURL(info *DouyinVideoInfo) (string, error) {
 	bestURL := ""
 	bestBitRate := -1
 	for _, item := range info.Data.Video.BitRate {
-		if len(item.PlayAddr.URLList) == 0 {
+		candidateURL := firstNonEmptyURL(item.PlayAddr.URLList)
+		if candidateURL == "" {
 			continue
 		}
 		if item.BitRate > bestBitRate {
 			bestBitRate = item.BitRate
-			bestURL = item.PlayAddr.URLList[0]
+			bestURL = candidateURL
 		}
 	}
 	if bestURL != "" {
@@ -149,8 +159,8 @@ func selectBestDouyinVideoURL(info *DouyinVideoInfo) (string, error) {
 		info.Data.Video.PlayAddr,
 		info.Data.Video.DownloadAddr,
 	} {
-		if len(candidate.URLList) > 0 {
-			return candidate.URLList[0], nil
+		if candidateURL := firstNonEmptyURL(candidate.URLList); candidateURL != "" {
+			return candidateURL, nil
 		}
 	}
 

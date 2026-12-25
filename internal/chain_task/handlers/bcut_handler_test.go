@@ -8,6 +8,9 @@ import (
 
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/base"
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/manager"
+	"github.com/ZhantaoLi/ytb2bili/internal/core"
+	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
+	"go.uber.org/zap"
 )
 
 func TestBcutHandlerExecuteReusesExistingSubtitleBeforeAudio(t *testing.T) {
@@ -95,5 +98,25 @@ func TestBcutQueryResultURLUsesCurrentModelID(t *testing.T) {
 	want := APIQueryResult + "?model_id=8&task_id=task-1"
 	if got != want {
 		t.Fatalf("bcut query URL = %q, want %q", got, want)
+	}
+}
+
+func TestBcutDownloadYouTubeSubtitleSkipsDouyinAndBilibili(t *testing.T) {
+	app := core.NewServer(types.NewDefaultConfig(), zap.NewNop().Sugar())
+	for _, vid := range []string{"dy_7400123456789012345", "BV1xx411c7mD"} {
+		task := &BcutHandler{
+			BaseTask: base.BaseTask{
+				StateManager: &manager.StateManager{
+					VideoID:     vid,
+					CurrentDir:  t.TempDir(),
+					OriginalSRT: filepath.Join(t.TempDir(), "en.srt"),
+				},
+			},
+			App: app,
+		}
+		ok, err := task.downloadYouTubeSubtitle(map[string]interface{}{})
+		if ok || err != nil {
+			t.Fatalf("downloadYouTubeSubtitle(%q) = (%v, %v), want (false, nil)", vid, ok, err)
+		}
 	}
 }

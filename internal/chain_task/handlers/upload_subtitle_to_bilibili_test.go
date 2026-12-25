@@ -175,8 +175,12 @@ func TestUploadSubtitleWithFallbackRetriesInvalidLanguage(t *testing.T) {
 		},
 	}
 
-	if err := task.uploadSubtitleWithFallback(uploader, "BV1test123", "/tmp/test.srt", "zh-CN"); err != nil {
+	usedLang, err := task.uploadSubtitleWithFallback(uploader, "BV1test123", "/tmp/test.srt", "zh-CN")
+	if err != nil {
 		t.Fatalf("expected fallback retry to succeed, got %v", err)
+	}
+	if usedLang != "zh" {
+		t.Fatalf("usedLang = %q, want zh", usedLang)
 	}
 	if len(uploader.calls) != 2 || uploader.calls[0] != "zh-CN" || uploader.calls[1] != "zh" {
 		t.Fatalf("unexpected upload call sequence: %+v", uploader.calls)
@@ -192,7 +196,7 @@ func TestUploadSubtitleWithFallbackDoesNotRetryOtherErrors(t *testing.T) {
 		},
 	}
 
-	err := task.uploadSubtitleWithFallback(uploader, "BV1test123", "/tmp/test.srt", "zh")
+	_, err := task.uploadSubtitleWithFallback(uploader, "BV1test123", "/tmp/test.srt", "zh")
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("expected original error, got %v", err)
 	}

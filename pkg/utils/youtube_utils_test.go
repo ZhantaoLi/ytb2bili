@@ -59,6 +59,11 @@ func TestExtractVideoID(t *testing.T) {
 			want:  "dy_7400999888777666555",
 		},
 		{
+			name:  "douyin copied share text",
+			input: "7.12 复制打开抖音 https://v.douyin.com/iRNBho6u/ 看看这个视频",
+			want:  "dy_iRNBho6u",
+		},
+		{
 			name:  "invalid url returns empty instead of unknown",
 			input: "://bad-url",
 			want:  "",

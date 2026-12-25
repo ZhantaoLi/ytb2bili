@@ -19,8 +19,8 @@ export default function DiagnosticPage() {
       const fullUrl = getFullApiBaseUrl();
       const response = await fetch(`${fullUrl}/api/v1/auth/status`, {
         credentials: 'include',
-        headers: typeof window !== 'undefined' && localStorage.getItem('ytb2bili_token')
-          ? { Authorization: `Bearer ${localStorage.getItem('ytb2bili_token')}` }
+        headers: typeof window !== 'undefined' && localStorage.getItem('admin_token')
+          ? { Authorization: `Bearer ${localStorage.getItem('admin_token')}` }
           : undefined,
       });
       const data = await response.json();

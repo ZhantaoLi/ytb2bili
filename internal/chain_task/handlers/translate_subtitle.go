@@ -73,9 +73,9 @@ func (t *TranslateSubtitle) getTranslationProviders() []string {
 	return providers
 }
 
-func (t *TranslateSubtitle) getTranslationProvider() (string, error) {
+func (t *TranslateSubtitle) getTranslationProvider() string {
 	providers := t.getTranslationProviders()
-	return providers[0], nil
+	return providers[0]
 }
 
 // SRTEntry SRT字幕条目
@@ -120,17 +120,9 @@ func (t *TranslateSubtitle) Execute(context map[string]interface{}) bool {
 
 	t.App.Logger.Infof("📝 找到 %d 条字幕", len(srtEntries))
 
-	// 免费默认流程不要求配置任何外部翻译服务。
-	provider, err := t.getTranslationProvider()
-	if err != nil {
-		t.App.Logger.Warnf("外部翻译 API 未自行配置，免费模式跳过字幕翻译: %v", err)
-		context["en_srt_path"] = enSRTPath
-		context["translation_skipped"] = "cloud_translation_disabled"
-		context["translated_count"] = 0
-		return true
-	}
-
-	t.App.Logger.Infof("🔑 使用外部字幕翻译提供方: %s", provider)
+	// 优先使用已配置的外部翻译提供方，未配置时回退免费翻译服务。
+	provider := t.getTranslationProvider()
+	t.App.Logger.Infof("🔑 使用字幕翻译提供方: %s", provider)
 
 	// 3. 提取文本进行翻译
 	var texts []string
@@ -304,10 +296,21 @@ func (t *TranslateSubtitle) generateTranslatedSRTContent(entries []SRTEntry, tra
 const translationCheckpointFile = "zh.translate.checkpoint.json"
 
 type translationCheckpoint struct {
-	SourceSRT  string           `json:"source_srt"`
-	GroupSize  int              `json:"group_size"`
-	TotalCount int              `json:"total_count"`
-	Completed  map[int][]string `json:"completed"`
+	SourceSRT     string           `json:"source_srt"`
+	SourceModTime int64            `json:"source_mod_time,omitempty"`
+	GroupSize     int              `json:"group_size"`
+	TotalCount    int              `json:"total_count"`
+	Completed     map[int][]string `json:"completed"`
+}
+
+func sourceFileModTime(sourcePath string) int64 {
+	if strings.TrimSpace(sourcePath) == "" {
+		return 0
+	}
+	if info, err := os.Stat(sourcePath); err == nil {
+		return info.ModTime().UnixNano()
+	}
+	return 0
 }
 
 func (t *TranslateSubtitle) checkpointPath() string {
@@ -317,7 +320,7 @@ func (t *TranslateSubtitle) checkpointPath() string {
 	return filepath.Join(t.StateManager.CurrentDir, translationCheckpointFile)
 }
 
-func (t *TranslateSubtitle) loadTranslationCheckpoint(sourcePath string, groupSize, totalCount int) map[int][]string {
+func (t *TranslateSubtitle) loadTranslationCheckpoint(sourcePath string, sourceModTime int64, groupSize, totalCount int) map[int][]string {
 	cpPath := t.checkpointPath()
 	if cpPath == "" {
 		return map[int][]string{}
@@ -330,22 +333,23 @@ func (t *TranslateSubtitle) loadTranslationCheckpoint(sourcePath string, groupSi
 	if err := json.Unmarshal(data, &cp); err != nil {
 		return map[int][]string{}
 	}
-	if cp.SourceSRT != sourcePath || cp.GroupSize != groupSize || cp.TotalCount != totalCount || len(cp.Completed) == 0 {
+	if cp.SourceSRT != sourcePath || cp.SourceModTime != sourceModTime || cp.GroupSize != groupSize || cp.TotalCount != totalCount || len(cp.Completed) == 0 {
 		return map[int][]string{}
 	}
 	return cp.Completed
 }
 
-func (t *TranslateSubtitle) saveTranslationCheckpoint(sourcePath string, groupSize, totalCount int, completed map[int][]string) {
+func (t *TranslateSubtitle) saveTranslationCheckpoint(sourcePath string, sourceModTime int64, groupSize, totalCount int, completed map[int][]string) {
 	cpPath := t.checkpointPath()
 	if cpPath == "" {
 		return
 	}
 	payload, err := json.Marshal(translationCheckpoint{
-		SourceSRT:  sourcePath,
-		GroupSize:  groupSize,
-		TotalCount: totalCount,
-		Completed:  completed,
+		SourceSRT:     sourcePath,
+		SourceModTime: sourceModTime,
+		GroupSize:     groupSize,
+		TotalCount:    totalCount,
+		Completed:     completed,
 	})
 	if err != nil {
 		return
@@ -382,8 +386,9 @@ func (t *TranslateSubtitle) translateTextsInGroupsWithFunc(sourcePath string, te
 	results := make([][]string, totalGroups)
 
 	completed := map[int][]string{}
+	sourceModTime := sourceFileModTime(sourcePath)
 	if sourcePath != "" {
-		completed = t.loadTranslationCheckpoint(sourcePath, groupSize, len(texts))
+		completed = t.loadTranslationCheckpoint(sourcePath, sourceModTime, groupSize, len(texts))
 	}
 
 	type translateTask struct {
@@ -490,7 +495,7 @@ func (t *TranslateSubtitle) translateTextsInGroupsWithFunc(sourcePath string, te
 		results[result.groupIndex] = result.result
 		if sourcePath != "" {
 			completed[result.groupIndex] = result.result
-			t.saveTranslationCheckpoint(sourcePath, groupSize, len(texts), completed)
+			t.saveTranslationCheckpoint(sourcePath, sourceModTime, groupSize, len(texts), completed)
 		}
 	}
 
@@ -814,10 +819,7 @@ func (t *TranslateSubtitle) translateGroupWithContext(texts []string, prevContex
 }
 
 func (t *TranslateSubtitle) callConfiguredLLMAPI(systemPrompt, userPrompt string) (string, error) {
-	provider, err := t.getTranslationProvider()
-	if err != nil {
-		return "", err
-	}
+	provider := t.getTranslationProvider()
 
 	switch provider {
 	case "openai_compatible":
@@ -939,8 +941,22 @@ func (t *TranslateSubtitle) validateAndOptimizeSubtitles(originalPath, translate
 		return "", nil, fmt.Errorf("无法获取API Key进行校验: %v", err)
 	}
 
+	dsCfg := t.App.Config.GetDeepSeekConfig()
+	proxyCfg := t.App.Config.GetProxyConfig()
+	proxyURL := ""
+	if proxyCfg.UseProxy {
+		proxyURL = strings.TrimSpace(proxyCfg.ProxyHost)
+	}
+
 	// 创建校验器
-	validator := utils.NewSubtitleValidator(t.App.Logger, apiKey)
+	validator := utils.NewSubtitleValidatorWithConfig(t.App.Logger, utils.SubtitleValidatorConfig{
+		APIKey:    apiKey,
+		Endpoint:  dsCfg.Endpoint,
+		Model:     dsCfg.Model,
+		Timeout:   dsCfg.Timeout,
+		MaxTokens: dsCfg.MaxTokens,
+		ProxyURL:  proxyURL,
+	})
 
 	// 生成优化后的文件路径
 	optimizedPath := filepath.Join(t.StateManager.CurrentDir, "zh_optimized.srt")

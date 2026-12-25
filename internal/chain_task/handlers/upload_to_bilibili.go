@@ -28,6 +28,9 @@ import (
 
 // fetchAndSaveMetadata 尝试从 YouTube 获取元数据并保存到数据库
 func (t *UploadToBilibili) fetchAndSaveMetadata(videoID string) error {
+	if strings.HasPrefix(videoID, "dy_") {
+		return fmt.Errorf("抖音视频不支持通过 YouTube 补充元数据")
+	}
 	t.App.Logger.Infof("🔄 尝试补充获取视频元数据: %s", videoID)
 
 	// 1. 找到 yt-dlp

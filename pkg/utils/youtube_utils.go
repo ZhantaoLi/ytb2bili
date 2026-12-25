@@ -106,6 +106,9 @@ func ExtractVideoID(videoURL string) string {
 	if bvid := ExtractBvidFromURL(videoURL); bvid != "" && strings.HasPrefix(videoURL, "BV") && len(videoURL) == 12 {
 		return bvid
 	}
+	if douyinShare := ExtractDouyinShareURL(videoURL); douyinShare != "" {
+		videoURL = douyinShare
+	}
 
 	parsedURL, err := url.Parse(videoURL)
 	if err != nil || parsedURL.Host == "" {
@@ -148,4 +151,39 @@ func extractDouyinVideoID(parsedURL *url.URL) string {
 		return ""
 	}
 	return "dy_" + rawID
+}
+
+var douyinSharePrefixes = []string{
+	"https://v.douyin.com/",
+	"http://v.douyin.com/",
+	"https://www.douyin.com/",
+	"http://www.douyin.com/",
+	"https://douyin.com/",
+	"http://douyin.com/",
+	"https://www.iesdouyin.com/",
+	"http://www.iesdouyin.com/",
+	"https://iesdouyin.com/",
+	"http://iesdouyin.com/",
+}
+
+// ExtractDouyinShareURL extracts a clean Douyin URL from copied share text.
+func ExtractDouyinShareURL(raw string) string {
+	for _, prefix := range douyinSharePrefixes {
+		idx := strings.Index(raw, prefix)
+		if idx < 0 {
+			continue
+		}
+		candidate := raw[idx:]
+		for i, r := range candidate {
+			if r == ' ' || r == '\n' || r == '\r' || r == '\t' || r == '"' || r == '\'' || r == '<' || r == '>' {
+				candidate = candidate[:i]
+				break
+			}
+		}
+		candidate = strings.TrimRight(candidate, ",，。；;!！?？)）]】>》")
+		if candidate != "" {
+			return candidate
+		}
+	}
+	return ""
 }

@@ -444,11 +444,13 @@ func (h *AccountsHandler) saveBilibiliBinding(userID string, loginData *bilibili
 		return fmt.Errorf("更新B站绑定失败: %w", err)
 	}
 
-	// 同步更新本地存储，避免重新绑定后后台上传继续使用旧凭据
-	if err := storage.GetDefaultStore().Save(loginData); err != nil {
-		h.logger.Warnf("同步更新登录信息到本地失败: %v", err)
-	} else {
-		h.logger.Infof("已同步更新B站登录信息到本地存储")
+	// 仅在更新主账号绑定时同步覆盖默认本地存储，避免次要账号覆盖主账号凭据
+	if existingBinding.IsPrimary {
+		if err := storage.GetDefaultStore().Save(loginData); err != nil {
+			h.logger.Warnf("同步更新登录信息到本地失败: %v", err)
+		} else {
+			h.logger.Infof("已同步更新B站主账号登录信息到本地存储")
+		}
 	}
 
 	h.logger.Infof("成功更新B站绑定: user_id=%s, bili_mid=%d, username=%s", userID, tokenInfo.Mid, userName)

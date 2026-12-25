@@ -59,6 +59,7 @@ interface ProxyTestResult {
 interface DeepSeekConfig {
   enabled: boolean;
   api_key: string;
+  has_api_key?: boolean;
   model: string;
   endpoint: string;
   timeout: number;
@@ -1005,7 +1006,7 @@ export default function SettingsPage() {
                         className="flex-1 rounded-lg px-3 py-2 text-sm font-mono form-input"
                         placeholder={clearDeepseekKey ? '保存后将清空 Key' : '留空则保持不变'}
                       />
-                      {deepseek.api_key && (
+                      {(deepseek.has_api_key ?? Boolean(deepseek.api_key)) && (
                         <button
                           type="button"
                           onClick={() => {

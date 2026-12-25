@@ -238,6 +238,18 @@ func isDouyinURL(raw string) bool {
 	return strings.Contains(lower, "douyin.com") || strings.Contains(lower, "iesdouyin.com")
 }
 
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func (t *DownloadVideo) resolveDouyinURL() string {
 	videoID := strings.TrimSpace(t.StateManager.VideoID)
 	if isDouyinURL(videoID) {
@@ -253,7 +265,10 @@ func (t *DownloadVideo) resolveDouyinURL() string {
 	if strings.HasPrefix(videoID, "dy_") {
 		id := strings.TrimPrefix(videoID, "dy_")
 		if id != "" {
-			return "https://www.douyin.com/video/" + id
+			if isAllDigits(id) {
+				return "https://www.douyin.com/video/" + id
+			}
+			return "https://v.douyin.com/" + id + "/"
 		}
 	}
 	return ""

@@ -267,4 +267,28 @@ func TestConfigValidationReturns400AndDeepSeekHasApiKey(t *testing.T) {
 	if !env.Data.HasApiKey {
 		t.Fatalf("expected has_api_key=true, got %+v", env.Data)
 	}
+
+	// Verify whitespace trimming on DeepSeek and Proxy updates
+	trimReq := httptest.NewRequest(http.MethodPut, "/api/v1/config/deepseek", strings.NewReader(`{"model":"  deepseek-reasoner  ","endpoint":"  https://api.deepseek.com/v1  "}`))
+	trimReq.Header.Set("Content-Type", "application/json")
+	trimRec := httptest.NewRecorder()
+	app.Engine.ServeHTTP(trimRec, trimReq)
+	if trimRec.Code != http.StatusOK {
+		t.Fatalf("PUT deepseek trim status = %d, body = %s", trimRec.Code, trimRec.Body.String())
+	}
+	dsCfg := cfg.GetDeepSeekConfig()
+	if dsCfg.Model != "deepseek-reasoner" || dsCfg.Endpoint != "https://api.deepseek.com/v1" {
+		t.Fatalf("expected trimmed deepseek config, got model=%q endpoint=%q", dsCfg.Model, dsCfg.Endpoint)
+	}
+
+	proxyTrimReq := httptest.NewRequest(http.MethodPut, "/api/v1/config/proxy", strings.NewReader(`{"proxyHost":"  http://127.0.0.1:7890  "}`))
+	proxyTrimReq.Header.Set("Content-Type", "application/json")
+	proxyTrimRec := httptest.NewRecorder()
+	app.Engine.ServeHTTP(proxyTrimRec, proxyTrimReq)
+	if proxyTrimRec.Code != http.StatusOK {
+		t.Fatalf("PUT proxy trim status = %d, body = %s", proxyTrimRec.Code, proxyTrimRec.Body.String())
+	}
+	if got := cfg.GetProxyConfig().ProxyHost; got != "http://127.0.0.1:7890" {
+		t.Fatalf("expected trimmed proxy host, got %q", got)
+	}
 }

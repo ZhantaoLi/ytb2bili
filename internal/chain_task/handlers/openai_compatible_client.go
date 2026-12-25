@@ -37,7 +37,7 @@ type OpenAIRequest struct {
 	Model       string          `json:"model"`
 	Messages    []OpenAIMessage `json:"messages"`
 	Stream      bool            `json:"stream"`
-	Temperature float64         `json:"temperature,omitempty"`
+	Temperature *float64        `json:"temperature,omitempty"`
 	MaxTokens   int             `json:"max_tokens,omitempty"`
 }
 
@@ -207,11 +207,12 @@ func (c *OpenAICompatibleClient) doRequest(systemPrompt, userPrompt string) (str
 
 // doRequestWithMessages 执行带消息列表的请求
 func (c *OpenAICompatibleClient) doRequestWithMessages(messages []OpenAIMessage) (*OpenAIResponse, error) {
+	temp := c.Temperature
 	request := OpenAIRequest{
 		Model:       c.Model,
 		Messages:    messages,
 		Stream:      false,
-		Temperature: c.Temperature,
+		Temperature: &temp,
 		MaxTokens:   c.MaxTokens,
 	}
 
@@ -232,7 +233,9 @@ func (c *OpenAICompatibleClient) doRequestWithMessages(messages []OpenAIMessage)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.APIKey))
+	if strings.TrimSpace(c.APIKey) != "" {
+		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.APIKey))
+	}
 
 	resp, err := c.Client.Do(req)
 	if err != nil {

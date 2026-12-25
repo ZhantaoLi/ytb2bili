@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,10 +18,25 @@ import (
 	"go.uber.org/zap"
 )
 
+// SubtitleValidatorConfig 字幕校验器配置
+type SubtitleValidatorConfig struct {
+	APIKey    string
+	Endpoint  string
+	Model     string
+	Timeout   int
+	MaxTokens int
+	ProxyURL  string
+}
+
 // SubtitleValidator 字幕校验和优化器
 type SubtitleValidator struct {
 	logger        *zap.SugaredLogger
 	apiKey        string
+	endpoint      string
+	model         string
+	timeout       time.Duration
+	maxTokens     int
+	proxyURL      string
 	maxRetries    int
 	retryInterval time.Duration
 }
@@ -47,9 +64,40 @@ type ValidationResult struct {
 
 // NewSubtitleValidator 创建字幕校验器
 func NewSubtitleValidator(logger *zap.SugaredLogger, apiKey string) *SubtitleValidator {
+	return NewSubtitleValidatorWithConfig(logger, SubtitleValidatorConfig{APIKey: apiKey})
+}
+
+// NewSubtitleValidatorWithConfig 使用自定义端点/模型/代理创建字幕校验器
+func NewSubtitleValidatorWithConfig(logger *zap.SugaredLogger, cfg SubtitleValidatorConfig) *SubtitleValidator {
+	if logger == nil {
+		logger = zap.NewNop().Sugar()
+	}
+	endpoint := strings.TrimSpace(cfg.Endpoint)
+	if endpoint == "" {
+		endpoint = "https://api.deepseek.com/v1/chat/completions"
+	} else if !strings.HasSuffix(endpoint, "/chat/completions") {
+		endpoint = strings.TrimRight(endpoint, "/") + "/chat/completions"
+	}
+	model := strings.TrimSpace(cfg.Model)
+	if model == "" {
+		model = "deepseek-chat"
+	}
+	timeout := time.Duration(cfg.Timeout) * time.Second
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	maxTokens := cfg.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 4000
+	}
 	return &SubtitleValidator{
 		logger:        logger,
-		apiKey:        apiKey,
+		apiKey:        strings.TrimSpace(cfg.APIKey),
+		endpoint:      endpoint,
+		model:         model,
+		timeout:       timeout,
+		maxTokens:     maxTokens,
+		proxyURL:      strings.TrimSpace(cfg.ProxyURL),
 		maxRetries:    3,
 		retryInterval: 2 * time.Second,
 	}
@@ -482,22 +530,18 @@ func (v *SubtitleValidator) GenerateValidationReport(result *ValidationResult, r
 	return nil
 }
 
-// DeepSeek API 相关结构体
+// DeepSeek API 相关结构体（OpenAI 兼容顶层字段）
 type deepSeekRequest struct {
-	Model    string            `json:"model"`
-	Messages []deepSeekMessage `json:"messages"`
-	Stream   bool              `json:"stream"`
-	Settings *deepSeekSettings `json:"settings,omitempty"`
+	Model       string            `json:"model"`
+	Messages    []deepSeekMessage `json:"messages"`
+	Stream      bool              `json:"stream"`
+	Temperature float64           `json:"temperature,omitempty"`
+	MaxTokens   int               `json:"max_tokens,omitempty"`
 }
 
 type deepSeekMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
-}
-
-type deepSeekSettings struct {
-	Temperature float64 `json:"temperature,omitempty"`
-	MaxTokens   int     `json:"max_tokens,omitempty"`
 }
 
 type deepSeekResponse struct {
@@ -540,10 +584,61 @@ func (v *SubtitleValidator) callDeepSeekAPI(systemPrompt, userPrompt string) (st
 	return "", fmt.Errorf("重试 %d 次后仍然失败: %v", v.maxRetries, lastErr)
 }
 
+func isLoopbackTarget(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func (v *SubtitleValidator) httpClient() *http.Client {
+	timeout := v.timeout
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	client := &http.Client{Timeout: timeout}
+	if v.proxyURL == "" || isLoopbackTarget(v.endpoint) {
+		return client
+	}
+	proxyParsed, err := url.Parse(v.proxyURL)
+	if err != nil || proxyParsed.Host == "" {
+		return client
+	}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr := base.Clone()
+		tr.Proxy = http.ProxyURL(proxyParsed)
+		client.Transport = tr
+	} else {
+		client.Transport = &http.Transport{Proxy: http.ProxyURL(proxyParsed)}
+	}
+	return client
+}
+
 // doRequest 执行单次API请求
 func (v *SubtitleValidator) doRequest(systemPrompt, userPrompt string) (string, error) {
+	model := v.model
+	if model == "" {
+		model = "deepseek-chat"
+	}
+	maxTokens := v.maxTokens
+	if maxTokens <= 0 {
+		maxTokens = 4000
+	}
+	endpoint := v.endpoint
+	if endpoint == "" {
+		endpoint = "https://api.deepseek.com/v1/chat/completions"
+	}
+
 	request := deepSeekRequest{
-		Model: "deepseek-chat",
+		Model: model,
 		Messages: []deepSeekMessage{
 			{
 				Role:    "system",
@@ -554,11 +649,9 @@ func (v *SubtitleValidator) doRequest(systemPrompt, userPrompt string) (string, 
 				Content: userPrompt,
 			},
 		},
-		Stream: false,
-		Settings: &deepSeekSettings{
-			Temperature: 0.3,
-			MaxTokens:   4000,
-		},
+		Stream:      false,
+		Temperature: 0.3,
+		MaxTokens:   maxTokens,
 	}
 
 	jsonData, err := json.Marshal(request)
@@ -566,7 +659,7 @@ func (v *SubtitleValidator) doRequest(systemPrompt, userPrompt string) (string, 
 		return "", fmt.Errorf("序列化请求失败: %v", err)
 	}
 
-	req, err := http.NewRequest("POST", "https://api.deepseek.com/v1/chat/completions", bytes.NewBuffer(jsonData))
+	req, err := http.NewRequest("POST", endpoint, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return "", fmt.Errorf("创建请求失败: %v", err)
 	}
@@ -574,7 +667,7 @@ func (v *SubtitleValidator) doRequest(systemPrompt, userPrompt string) (string, 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", v.apiKey))
 
-	client := &http.Client{Timeout: 60 * time.Second}
+	client := v.httpClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("发送请求失败: %v", err)

@@ -181,6 +181,9 @@ func (h *BcutHandler) downloadYouTubeSubtitle(context map[string]interface{}) (b
 	if h == nil || h.App == nil || h.App.Config == nil || h.StateManager == nil {
 		return false, nil
 	}
+	if strings.HasPrefix(h.StateManager.VideoID, "dy_") || strings.HasPrefix(h.StateManager.VideoID, "BV") {
+		return false, nil
+	}
 	if strings.TrimSpace(h.StateManager.CurrentDir) == "" || strings.TrimSpace(h.StateManager.OriginalSRT) == "" {
 		return false, nil
 	}

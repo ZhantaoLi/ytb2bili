@@ -9,33 +9,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 )
 
 // TranscodeVideo 使用 H.264 编码器转码视频文件
 func TranscodeVideo(inputVideoPath, outputVideoPath, preset string, crf int, audioBitrate string, fps int) error {
-	// 构建 ffmpeg 命令参数
-	cmd := []string{
-		"-y",
-		"-i", inputVideoPath,
-		"-c:v", "libx264",
-		"-preset", preset,
-		"-crf", strconv.Itoa(crf),
-		"-r", strconv.Itoa(fps),
-		"-c:a", "aac",
-		"-b:a", audioBitrate,
-		outputVideoPath,
-	}
-
-	// 创建 ffmpeg 命令对象
-	ffmpegCmd := exec.Command("ffmpeg", cmd...)
-
-	// 执行命令并捕获输出
-	output, err := ffmpegCmd.CombinedOutput()
-	if err != nil {
-		fmt.Printf("视频转码过程出现错误: %v\n%s\n", err, string(output))
+	if err := TranscodeVideoWithOptions(context.Background(), "", VideoTranscodeOptions{
+		InputPath:    inputVideoPath,
+		OutputPath:   outputVideoPath,
+		VideoCodec:   "libx264",
+		AudioCodec:   "aac",
+		AudioBitrate: audioBitrate,
+		Preset:       preset,
+		CRF:          crf,
+		FPS:          fps,
+		Overwrite:    true,
+	}); err != nil {
+		fmt.Printf("视频转码过程出现错误: %v\n", err)
 		return err
 	}
 

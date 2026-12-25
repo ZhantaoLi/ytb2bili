@@ -1,7 +1,10 @@
 package handlers
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -78,5 +81,46 @@ func TestTranslateSubtitle_ProviderOrderAllowsKeylessOllama(t *testing.T) {
 		if providers[i] != want[i] {
 			t.Fatalf("providers[%d] = %q, want %q (all=%v)", i, providers[i], want[i], providers)
 		}
+	}
+}
+
+func TestOpenAICompatibleClient_SerializesZeroTemperatureAndOmitsEmptyAuth(t *testing.T) {
+	var gotAuth string
+	var gotBody map[string]interface{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}]}`))
+	}))
+	defer srv.Close()
+
+	zero := 0.0
+	client := NewOpenAICompatibleClient(&OpenAIClientConfig{
+		APIKey:         "",
+		BaseURL:        srv.URL + "/v1",
+		Model:          "qwen2.5:7b",
+		TemperaturePtr: &zero,
+		Timeout:        5,
+	})
+
+	resp, err := client.ChatCompletion("sys", "hi")
+	if err != nil {
+		t.Fatalf("ChatCompletion failed: %v", err)
+	}
+	if resp != "ok" {
+		t.Fatalf("resp = %q, want ok", resp)
+	}
+	if gotAuth != "" {
+		t.Fatalf("expected empty Authorization header for keyless client, got %q", gotAuth)
+	}
+	tempVal, exists := gotBody["temperature"]
+	if !exists {
+		t.Fatalf("expected temperature field in JSON body, got %v", gotBody)
+	}
+	if num, ok := tempVal.(float64); !ok || num != 0 {
+		t.Fatalf("temperature = %#v, want 0", tempVal)
 	}
 }

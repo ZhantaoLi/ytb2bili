@@ -91,6 +91,11 @@ func (h *SubtitleHandler) saveVideoSubtitles(c *gin.Context) {
 		}
 	}
 
+	// 规范化抖音复制分享文本中的纯链接
+	if extracted := utils.ExtractDouyinShareURL(req.URL); extracted != "" {
+		req.URL = extracted
+	}
+
 	// 从 URL 中提取 videoId
 	videoID := utils.ExtractVideoID(req.URL)
 	if videoID == "" {

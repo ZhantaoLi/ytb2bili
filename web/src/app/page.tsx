@@ -249,10 +249,11 @@ export default function HomePage() {
                         <div className="absolute inset-0 bg-gradient-to-r from-blue-500 to-indigo-500 rounded-xl opacity-0 group-hover:opacity-5 transition-opacity"></div>
                         <input
                           id="video-url"
-                          type="url"
+                          type="text"
+                          inputMode="url"
                           value={videoUrl}
                           onChange={(e) => setVideoUrl(e.target.value)}
-                          placeholder="请输入视频链接，如：https://www.youtube.com/watch?v=..."
+                          placeholder="请输入视频链接或分享文本，如：https://www.youtube.com/watch?v=..."
                           className="relative w-full px-4 sm:px-5 py-3 sm:py-4 pr-24 sm:pr-32 border-2 border-gray-200 dark:border-zinc-800 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all bg-white dark:bg-zinc-800/50 backdrop-blur-sm text-sm sm:text-base"
                           disabled={isSubmitting}
                         />

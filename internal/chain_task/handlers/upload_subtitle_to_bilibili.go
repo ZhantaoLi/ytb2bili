@@ -39,19 +39,22 @@ func isInvalidSubtitleLanguageError(err error) bool {
 	return strings.Contains(msg, "79011") || strings.Contains(msg, "不合法的语言")
 }
 
-func (t *UploadSubtitleToBilibili) uploadSubtitleWithFallback(uploader subtitleUploader, bvid, srtPath, language string) error {
+func (t *UploadSubtitleToBilibili) uploadSubtitleWithFallback(uploader subtitleUploader, bvid, srtPath, language string) (string, error) {
 	err := uploader.UploadSubtitle(bvid, srtPath, language)
-	if err == nil || !isInvalidSubtitleLanguageError(err) {
-		return err
+	if err == nil {
+		return language, nil
+	}
+	if !isInvalidSubtitleLanguageError(err) {
+		return language, err
 	}
 	fallback := mapSubtitleUploadLanguage(language)
 	if fallback == "" || fallback == language {
-		return err
+		return language, err
 	}
 	if t.App != nil && t.App.Logger != nil {
 		t.App.Logger.Warnf("⚠️ B 站拒绝字幕语言码 %q，自动回退为 %q 重试", language, fallback)
 	}
-	return uploader.UploadSubtitle(bvid, srtPath, fallback)
+	return fallback, uploader.UploadSubtitle(bvid, srtPath, fallback)
 }
 
 type UploadSubtitleToBilibili struct {
@@ -129,14 +132,14 @@ func (t *UploadSubtitleToBilibili) Execute(context map[string]interface{}) bool 
 	for _, subtitleFile := range subtitleFiles {
 		t.App.Logger.Infof("📝 正在上传字幕: %s", filepath.Base(subtitleFile.Path))
 
-		err := t.uploadSubtitleWithFallback(uploader, bvid, subtitleFile.Path, subtitleFile.Language)
+		usedLang, err := t.uploadSubtitleWithFallback(uploader, bvid, subtitleFile.Path, subtitleFile.Language)
 		if err != nil {
 			t.App.Logger.Errorf("❌ 上传字幕失败 %s: %v", subtitleFile.Path, err)
 			// 继续上传其他字幕文件，不因为一个失败就停止
 			continue
 		}
 
-		t.App.Logger.Infof("✅ 字幕上传成功: %s (%s)", filepath.Base(subtitleFile.Path), subtitleFile.Language)
+		t.App.Logger.Infof("✅ 字幕上传成功: %s (%s)", filepath.Base(subtitleFile.Path), usedLang)
 		uploadedCount++
 	}
 

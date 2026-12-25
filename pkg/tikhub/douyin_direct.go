@@ -29,6 +29,11 @@ const (
 	directDouyinMobileUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) EdgiOS/121.0.2277.107 Version/17.0 Mobile/15E148 Safari/604.1"
 )
 
+var (
+	directAwemeIDRe = regexp.MustCompile(`/video/(\d+)`)
+	routerDataRe    = regexp.MustCompile(`window\._ROUTER_DATA\s*=\s*(.*?)</script>`)
+)
+
 // ─── DirectResolver ────────────────────────────────────────────────────────────
 
 // DirectResolver resolves Douyin share URLs by scraping iesdouyin.com directly,
@@ -108,8 +113,7 @@ func (r *DirectResolver) expandShortURL(ctx context.Context, shortURL string) (s
 }
 
 func extractDirectAwemeID(rawURL string) string {
-	re := regexp.MustCompile(`/video/(\d+)`)
-	if m := re.FindStringSubmatch(rawURL); len(m) > 1 {
+	if m := directAwemeIDRe.FindStringSubmatch(rawURL); len(m) > 1 {
 		return m[1]
 	}
 	u, err := url.Parse(rawURL)
@@ -137,14 +141,17 @@ func (r *DirectResolver) scrapeIesDY(ctx context.Context, awemeID, originalShare
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("iesdouyin returned HTTP %d", resp.StatusCode)
+	}
+
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}
 
 	// Extract window._ROUTER_DATA = {...}</script>
-	routerRe := regexp.MustCompile(`window\._ROUTER_DATA\s*=\s*(.*?)</script>`)
-	matches := routerRe.FindSubmatch(body)
+	matches := routerDataRe.FindSubmatch(body)
 	if len(matches) < 2 {
 		return nil, fmt.Errorf("window._ROUTER_DATA not found in page")
 	}
@@ -199,14 +206,14 @@ func (r *DirectResolver) scrapeIesDY(ctx context.Context, awemeID, originalShare
 	item := page.VideoInfoRes.ItemList[0]
 
 	// No-watermark URL: replace playwm with play
-	var videoURL string
-	if len(item.Video.PlayAddr.URLList) > 0 {
-		videoURL = strings.ReplaceAll(item.Video.PlayAddr.URLList[0], "playwm", "play")
+	var videoURLList []string
+	if rawVideoURL := firstNonEmptyURL(item.Video.PlayAddr.URLList); rawVideoURL != "" {
+		videoURLList = []string{strings.ReplaceAll(rawVideoURL, "playwm", "play")}
 	}
 
-	var coverURL string
-	if len(item.Video.Cover.URLList) > 0 {
-		coverURL = item.Video.Cover.URLList[0]
+	var coverURLList []string
+	if rawCoverURL := firstNonEmptyURL(item.Video.Cover.URLList); rawCoverURL != "" {
+		coverURLList = []string{rawCoverURL}
 	}
 
 	resolvedID := strings.TrimSpace(item.AwemeID)
@@ -227,9 +234,9 @@ func (r *DirectResolver) scrapeIesDY(ctx context.Context, awemeID, originalShare
 				SecUID:   item.Author.SecUID,
 			},
 			Video: DouyinVideoData{
-				Cover: DouyinImage{URLList: []string{coverURL}},
+				Cover: DouyinImage{URLList: coverURLList},
 				PlayAddr: DouyinMediaURL{
-					URLList: []string{videoURL},
+					URLList: videoURLList,
 				},
 			},
 		},
@@ -379,7 +386,11 @@ func (d *directChunkDL) run(ctx context.Context) error {
 	}
 
 	if len(pending) == 0 {
-		return d.mergeChunks(len(chunks))
+		if err := d.mergeChunks(len(chunks)); err != nil {
+			return fmt.Errorf("merge chunks: %w", err)
+		}
+		d.removeState()
+		return nil
 	}
 
 	d.logger.Info("starting chunked download",
@@ -436,14 +447,23 @@ func (d *directChunkDL) fetchContentLength(ctx context.Context) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HEAD returned HTTP %d", resp.StatusCode)
+	}
 	if resp.ContentLength <= 0 {
 		return fmt.Errorf("invalid Content-Length: %d", resp.ContentLength)
+	}
+	if !strings.Contains(strings.ToLower(resp.Header.Get("Accept-Ranges")), "bytes") {
+		return fmt.Errorf("server does not advertise Accept-Ranges: bytes")
 	}
 	d.totalSize = resp.ContentLength
 	return nil
 }
 
 func (d *directChunkDL) calcChunks() []int {
+	if d.chunkSize <= 0 {
+		d.chunkSize = directDLChunkSize
+	}
 	n := int(d.totalSize / d.chunkSize)
 	if d.totalSize%d.chunkSize != 0 {
 		n++
@@ -456,6 +476,9 @@ func (d *directChunkDL) calcChunks() []int {
 }
 
 func (d *directChunkDL) downloadChunk(ctx context.Context, idx int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	start := int64(idx) * d.chunkSize
 	end := start + d.chunkSize - 1
 	if end >= d.totalSize {
@@ -472,12 +495,21 @@ func (d *directChunkDL) downloadChunk(ctx context.Context, idx int) error {
 	var lastErr error
 	for retry := 0; retry <= directDLMaxRetries; retry++ {
 		if retry > 0 {
-			time.Sleep(directDLRetryDelay * time.Duration(retry))
+			timer := time.NewTimer(directDLRetryDelay * time.Duration(retry))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
 		}
 		if err := d.downloadChunkOnce(ctx, idx, start, end, tmpFile); err == nil {
 			return nil
 		} else {
 			lastErr = err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 		}
 	}
 	return fmt.Errorf("failed after %d retries: %w", directDLMaxRetries, lastErr)
@@ -498,7 +530,8 @@ func (d *directChunkDL) downloadChunkOnce(ctx context.Context, idx int, start, e
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
+	fullSingleChunk := start == 0 && end == d.totalSize-1
+	if resp.StatusCode != http.StatusPartialContent && !(resp.StatusCode == http.StatusOK && fullSingleChunk) {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
@@ -506,11 +539,14 @@ func (d *directChunkDL) downloadChunkOnce(ctx context.Context, idx int, start, e
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 
-	written, err := io.Copy(f, resp.Body)
-	if err != nil {
-		return err
+	written, copyErr := io.Copy(f, resp.Body)
+	closeErr := f.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 
 	expect := end - start + 1
@@ -524,6 +560,9 @@ func (d *directChunkDL) downloadChunkOnce(ctx context.Context, idx int, start, e
 func (d *directChunkDL) markDone(idx int, size int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.completedChunks == nil {
+		d.completedChunks = make(map[int]bool)
+	}
 	if !d.completedChunks[idx] {
 		d.completedChunks[idx] = true
 		atomic.AddInt64(&d.downloaded, size)
@@ -532,23 +571,42 @@ func (d *directChunkDL) markDone(idx int, size int64) {
 }
 
 func (d *directChunkDL) mergeChunks(n int) error {
-	out, err := os.Create(d.outputFile)
+	tmpOut := d.outputFile + ".tmp"
+	out, err := os.Create(tmpOut)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpOut)
+		}
+	}()
+
 	for i := 0; i < n; i++ {
 		part := fmt.Sprintf("%s.part%d", d.outputFile, i)
 		f, err := os.Open(part)
 		if err != nil {
+			_ = out.Close()
 			return fmt.Errorf("open part%d: %w", i, err)
 		}
 		_, copyErr := io.Copy(out, f)
-		f.Close()
+		_ = f.Close()
 		if copyErr != nil {
+			_ = out.Close()
 			return fmt.Errorf("write part%d: %w", i, copyErr)
 		}
-		os.Remove(part)
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpOut, d.outputFile); err != nil {
+		return err
+	}
+	cleanupTmp = false
+
+	for i := 0; i < n; i++ {
+		_ = os.Remove(fmt.Sprintf("%s.part%d", d.outputFile, i))
 	}
 	return nil
 }
@@ -591,7 +649,11 @@ func (d *directChunkDL) saveState() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(d.stateFile, data, 0o644)
+	tmpPath := d.stateFile + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, d.stateFile)
 }
 
 func (d *directChunkDL) loadState() error {
@@ -606,21 +668,35 @@ func (d *directChunkDL) loadState() error {
 	if err := json.Unmarshal(data, &state); err != nil {
 		return err
 	}
-	if state.OutputFile != d.outputFile {
-		return nil // stale state from a different run
+	if state.OutputFile != d.outputFile || state.TotalSize <= 0 || state.ChunkSize <= 0 {
+		return nil // stale or corrupt state
 	}
 	d.totalSize = state.TotalSize
 	d.chunkSize = state.ChunkSize
-	d.completedChunks = state.CompletedChunks
+	if state.CompletedChunks == nil {
+		d.completedChunks = make(map[int]bool)
+	} else {
+		d.completedChunks = state.CompletedChunks
+	}
 
-	// Rebuild downloaded byte count
+	// Verify completed part files still exist with expected size, and rebuild downloaded byte count
 	for idx := range d.completedChunks {
 		start := int64(idx) * d.chunkSize
+		if idx < 0 || start >= d.totalSize {
+			delete(d.completedChunks, idx)
+			continue
+		}
 		end := start + d.chunkSize - 1
 		if end >= d.totalSize {
 			end = d.totalSize - 1
 		}
-		d.downloaded += end - start + 1
+		expect := end - start + 1
+		partPath := fmt.Sprintf("%s.part%d", d.outputFile, idx)
+		if fi, statErr := os.Stat(partPath); statErr != nil || fi.Size() != expect {
+			delete(d.completedChunks, idx)
+			continue
+		}
+		d.downloaded += expect
 	}
 	d.logger.Debug("resume download", zap.Int("completed_chunks", len(d.completedChunks)))
 	return nil

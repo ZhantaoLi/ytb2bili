@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"net/http"
+	"strings"
+
 	"github.com/ZhantaoLi/ytb2bili/internal/core"
 	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
-	"net/http"
 
 	"github.com/gin-gonic/gin"
 )
@@ -231,12 +233,12 @@ func (h *ConfigHandler) updateDeepSeekConfig(c *gin.Context) {
 	}
 
 	if req.Model != nil {
-		config.Model = *req.Model
+		config.Model = strings.TrimSpace(*req.Model)
 		h.App.Logger.Infof("Updated DeepSeek model: %s", config.Model)
 	}
 
 	if req.Endpoint != nil {
-		config.Endpoint = *req.Endpoint
+		config.Endpoint = strings.TrimSpace(*req.Endpoint)
 		h.App.Logger.Infof("Updated DeepSeek endpoint: %s", config.Endpoint)
 	}
 
@@ -357,7 +359,7 @@ func (h *ConfigHandler) updateProxyConfig(c *gin.Context) {
 	}
 
 	if req.ProxyHost != nil {
-		config.ProxyHost = *req.ProxyHost
+		config.ProxyHost = strings.TrimSpace(*req.ProxyHost)
 		h.App.Logger.Infof("Updated proxy host: %s", config.ProxyHost)
 	}
 

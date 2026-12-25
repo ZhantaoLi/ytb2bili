@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/manager"
 )
 
 func TestFormatDownloadErrorIncludesYtDlpStderr(t *testing.T) {
@@ -156,5 +158,22 @@ func TestParseYtDlpMetadataIgnoresLeadingWarnings(t *testing.T) {
 	}
 	if metadata.Duration != 943 {
 		t.Fatalf("duration = %d, want 943", metadata.Duration)
+	}
+}
+
+func TestResolveDouyinURLFallback(t *testing.T) {
+	cases := []struct {
+		videoID string
+		want    string
+	}{
+		{"dy_7400123456789012345", "https://www.douyin.com/video/7400123456789012345"},
+		{"dy_iRNBho6u", "https://v.douyin.com/iRNBho6u/"},
+		{"dQw4w9WgXcQ", ""},
+	}
+	for _, tc := range cases {
+		task := NewDownloadVideo("download", nil, &manager.StateManager{VideoID: tc.videoID}, nil, nil)
+		if got := task.resolveDouyinURL(); got != tc.want {
+			t.Fatalf("resolveDouyinURL(%q) = %q, want %q", tc.videoID, got, tc.want)
+		}
 	}
 }
