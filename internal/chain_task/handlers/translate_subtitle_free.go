@@ -27,6 +27,23 @@ var (
 	googleResultPattern       = regexp.MustCompile(`(?s)class="(?:t0|result-container)">(.*?)<`)
 )
 
+func (t *TranslateSubtitle) freeHTTPClient() *http.Client {
+	if t != nil && t.App != nil && t.App.Config != nil {
+		proxyCfg := t.App.Config.GetProxyConfig()
+		if proxyCfg.UseProxy && strings.TrimSpace(proxyCfg.ProxyHost) != "" {
+			if proxyURL, err := url.Parse(strings.TrimSpace(proxyCfg.ProxyHost)); err == nil {
+				return &http.Client{
+					Timeout: 20 * time.Second,
+					Transport: &http.Transport{
+						Proxy: http.ProxyURL(proxyURL),
+					},
+				}
+			}
+		}
+	}
+	return freeTranslateHTTPClient
+}
+
 func (t *TranslateSubtitle) translateGroupWithFreeProviders(texts []string) ([]string, error) {
 	if translated, err := t.translateGroupWithBing(texts); err == nil {
 		return translated, nil
@@ -67,7 +84,7 @@ func (t *TranslateSubtitle) translateGroupWithBing(texts []string) ([]string, er
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", freeTranslateUserAgent())
 
-	resp, err := freeTranslateHTTPClient.Do(req)
+	resp, err := t.freeHTTPClient().Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +127,7 @@ func (t *TranslateSubtitle) fetchBingAuthToken() (string, error) {
 	}
 	req.Header.Set("User-Agent", freeTranslateUserAgent())
 
-	resp, err := freeTranslateHTTPClient.Do(req)
+	resp, err := t.freeHTTPClient().Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -159,7 +176,7 @@ func (t *TranslateSubtitle) translateOneWithGoogle(text string) (string, error) 
 	}
 	req.Header.Set("User-Agent", "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)")
 
-	resp, err := freeTranslateHTTPClient.Do(req)
+	resp, err := t.freeHTTPClient().Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -186,8 +203,10 @@ func (t *TranslateSubtitle) translateOneWithGoogle(text string) (string, error) 
 
 func (t *TranslateSubtitle) freeTargetLanguage(provider string) string {
 	target := "ZH"
-	if t.App != nil && t.App.Config != nil && t.App.Config.DeepLXConfig != nil && strings.TrimSpace(t.App.Config.DeepLXConfig.TargetLang) != "" {
-		target = strings.ToUpper(strings.TrimSpace(t.App.Config.DeepLXConfig.TargetLang))
+	if t.App != nil && t.App.Config != nil {
+		if cfg := t.App.Config.GetDeepLXConfig(); strings.TrimSpace(cfg.TargetLang) != "" {
+			target = strings.ToUpper(strings.TrimSpace(cfg.TargetLang))
+		}
 	}
 
 	switch provider {

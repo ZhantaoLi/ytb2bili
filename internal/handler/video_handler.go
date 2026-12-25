@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/ZhantaoLi/ytb2bili/internal/core"
 	"github.com/ZhantaoLi/ytb2bili/internal/core/services"
@@ -24,6 +25,8 @@ type VideoHandler struct {
 		ExecuteManualUpload(videoID, taskType string) error
 	}
 	AnalyticsHandler *AnalyticsHandler
+	manualUploadWG   sync.WaitGroup
+	manualUploadSem  chan struct{}
 }
 
 func NewVideoHandler(app *core.AppServer, savedVideoService *services.SavedVideoService, taskStepService *services.TaskStepService) *VideoHandler {
@@ -32,7 +35,16 @@ func NewVideoHandler(app *core.AppServer, savedVideoService *services.SavedVideo
 		SavedVideoService: savedVideoService,
 		TaskStepService:   taskStepService,
 		UploadScheduler:   nil, // Will be set later via SetUploadScheduler
+		manualUploadSem:   make(chan struct{}, 2),
 	}
+}
+
+// WaitManualUploads 等待所有手动触发的后台上传协程退出（用于优雅停机）
+func (h *VideoHandler) WaitManualUploads() {
+	if h == nil {
+		return
+	}
+	h.manualUploadWG.Wait()
 }
 
 // SetUploadScheduler 设置上传调度器（避免循环依赖）
@@ -118,8 +130,10 @@ func (h *VideoHandler) getVideoList(c *gin.Context) {
 	}
 
 	limit, err := strconv.Atoi(limitStr)
-	if err != nil || limit < 1 || limit > 100 {
+	if err != nil || limit < 1 {
 		limit = 10
+	} else if limit > 500 {
+		limit = 500
 	}
 
 	// 计算偏移量
@@ -335,11 +349,8 @@ func (h *VideoHandler) retryTaskStep(c *gin.Context) {
 // 目录或数据库行。此时删除会撞上正在写的文件、或让协程写入已不存在的记录，因此一律拒删。
 // 002 处理中 / 201 上传视频中 / 301 上传字幕中
 var runningStatuses = map[string]struct{}{
-	"001": {},
 	"002": {},
-	"200": {},
 	"201": {},
-	"300": {},
 	"301": {},
 }
 
@@ -845,8 +856,14 @@ func (h *VideoHandler) manualUploadVideo(c *gin.Context) {
 		return
 	}
 
-	// 异步执行上传任务
+	// 异步执行上传任务（纳入 WaitGroup 与并发上限，防止无界 goroutine 和停机关库竞态）
+	h.manualUploadWG.Add(1)
 	go func() {
+		defer h.manualUploadWG.Done()
+		if h.manualUploadSem != nil {
+			h.manualUploadSem <- struct{}{}
+			defer func() { <-h.manualUploadSem }()
+		}
 		defer func() {
 			if r := recover(); r != nil {
 				h.App.Logger.Errorf("手动上传视频发生异常: %v", r)
@@ -945,8 +962,14 @@ func (h *VideoHandler) manualUploadSubtitle(c *gin.Context) {
 		return
 	}
 
-	// 异步执行上传字幕任务
+	// 异步执行上传字幕任务（纳入 WaitGroup 与并发上限）
+	h.manualUploadWG.Add(1)
 	go func() {
+		defer h.manualUploadWG.Done()
+		if h.manualUploadSem != nil {
+			h.manualUploadSem <- struct{}{}
+			defer func() { <-h.manualUploadSem }()
+		}
 		defer func() {
 			if r := recover(); r != nil {
 				h.App.Logger.Errorf("手动上传字幕发生异常: %v", r)

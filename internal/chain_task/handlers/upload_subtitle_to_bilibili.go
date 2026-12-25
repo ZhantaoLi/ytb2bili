@@ -139,9 +139,14 @@ func (t *UploadSubtitleToBilibili) findSubtitleFiles() []SubtitleFileInfo {
 		//{"ko.srt", "ko"},         // 韩文
 	}
 
+	seenLang := make(map[string]bool)
 	for _, item := range subtitleFilesToCheck {
+		if seenLang[item.language] {
+			continue
+		}
 		fullPath := filepath.Join(t.StateManager.CurrentDir, item.filename)
 		if _, err := os.Stat(fullPath); err == nil {
+			seenLang[item.language] = true
 			subtitleFiles = append(subtitleFiles, SubtitleFileInfo{
 				Path:     fullPath,
 				Language: item.language,

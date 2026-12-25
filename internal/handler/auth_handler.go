@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -23,9 +24,86 @@ import (
 	"gorm.io/gorm"
 )
 
+type loginFailureBucket struct {
+	count        int
+	windowStart  time.Time
+	blockedUntil time.Time
+}
+
 type AuthHandler struct {
 	BaseHandler
-	JWTManager *auth.JWTManager
+	JWTManager     *auth.JWTManager
+	setupMu        sync.Mutex
+	loginRateMu    sync.Mutex
+	loginRateState map[string]*loginFailureBucket
+}
+
+const (
+	adminLoginMaxFailures = 10
+	adminLoginWindow      = 5 * time.Minute
+	adminLoginBlockFor    = 5 * time.Minute
+)
+
+func (h *AuthHandler) checkAdminLoginBlocked(ip string) (bool, time.Duration) {
+	if ip == "" {
+		return false, 0
+	}
+	now := time.Now()
+	h.loginRateMu.Lock()
+	defer h.loginRateMu.Unlock()
+	if h.loginRateState == nil {
+		return false, 0
+	}
+	b, ok := h.loginRateState[ip]
+	if !ok {
+		return false, 0
+	}
+	if !b.blockedUntil.IsZero() && now.Before(b.blockedUntil) {
+		return true, b.blockedUntil.Sub(now)
+	}
+	if now.Sub(b.windowStart) > adminLoginWindow*2 {
+		delete(h.loginRateState, ip)
+	}
+	return false, 0
+}
+
+func (h *AuthHandler) recordAdminLoginFailure(ip string) {
+	if ip == "" {
+		return
+	}
+	now := time.Now()
+	h.loginRateMu.Lock()
+	defer h.loginRateMu.Unlock()
+	if h.loginRateState == nil {
+		h.loginRateState = make(map[string]*loginFailureBucket)
+	}
+	b, ok := h.loginRateState[ip]
+	if !ok {
+		b = &loginFailureBucket{windowStart: now}
+		h.loginRateState[ip] = b
+	}
+	if !b.blockedUntil.IsZero() && !now.Before(b.blockedUntil) {
+		b.count = 0
+		b.windowStart = now
+		b.blockedUntil = time.Time{}
+	}
+	if now.Sub(b.windowStart) > adminLoginWindow {
+		b.count = 0
+		b.windowStart = now
+	}
+	b.count++
+	if b.count >= adminLoginMaxFailures {
+		b.blockedUntil = now.Add(adminLoginBlockFor)
+	}
+}
+
+func (h *AuthHandler) clearAdminLoginFailure(ip string) {
+	if ip == "" {
+		return
+	}
+	h.loginRateMu.Lock()
+	delete(h.loginRateState, ip)
+	h.loginRateMu.Unlock()
 }
 
 var errAdminNotConfigured = errors.New("admin user is not configured")
@@ -245,6 +323,13 @@ func (h *AuthHandler) adminSetup(c *gin.Context) {
 		})
 		return
 	}
+	if len(password) > 72 {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    400,
+			"message": "Password must be at most 72 bytes",
+		})
+		return
+	}
 	if isForbiddenDefaultAdmin(username, password) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
@@ -260,21 +345,8 @@ func (h *AuthHandler) adminSetup(c *gin.Context) {
 		return
 	}
 
-	hasAdmin, err := h.hasAnyAdminUser()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": "Failed to check existing admin user",
-		})
-		return
-	}
-	if hasAdmin {
-		c.JSON(http.StatusConflict, gin.H{
-			"code":    409,
-			"message": "Admin user already exists",
-		})
-		return
-	}
+	h.setupMu.Lock()
+	defer h.setupMu.Unlock()
 
 	if email == "" {
 		email = username + "@ytb2bili.local"
@@ -296,10 +368,30 @@ func (h *AuthHandler) adminSetup(c *gin.Context) {
 		})
 		return
 	}
-	if err := h.App.DB.Create(&adminUser).Error; err != nil {
+
+	var alreadyExists bool
+	txErr := h.App.DB.Transaction(func(tx *gorm.DB) error {
+		var count int64
+		if err := tx.Model(&models.TBUser{}).Count(&count).Error; err != nil {
+			return err
+		}
+		if count > 0 {
+			alreadyExists = true
+			return nil
+		}
+		return tx.Create(&adminUser).Error
+	})
+	if txErr != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
 			"message": "Failed to create admin user",
+		})
+		return
+	}
+	if alreadyExists {
+		c.JSON(http.StatusConflict, gin.H{
+			"code":    409,
+			"message": "Admin user already exists",
 		})
 		return
 	}
@@ -309,6 +401,16 @@ func (h *AuthHandler) adminSetup(c *gin.Context) {
 
 // adminLogin 管理员登录
 func (h *AuthHandler) adminLogin(c *gin.Context) {
+	clientIP := c.ClientIP()
+	if blocked, retryAfter := h.checkAdminLoginBlocked(clientIP); blocked {
+		c.Header("Retry-After", fmt.Sprintf("%d", int(retryAfter.Seconds())+1))
+		c.JSON(http.StatusTooManyRequests, gin.H{
+			"code":    429,
+			"message": "Too many failed login attempts, please retry later",
+		})
+		return
+	}
+
 	var req AdminLoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -319,6 +421,7 @@ func (h *AuthHandler) adminLogin(c *gin.Context) {
 	}
 	username := strings.TrimSpace(req.Username)
 	if isForbiddenDefaultAdmin(username, req.Password) {
+		h.recordAdminLoginFailure(clientIP)
 		c.JSON(http.StatusUnauthorized, gin.H{
 			"code":    401,
 			"message": "Default admin credentials are disabled. Configure a non-default admin password.",
@@ -338,6 +441,7 @@ func (h *AuthHandler) adminLogin(c *gin.Context) {
 			return
 		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			h.recordAdminLoginFailure(clientIP)
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"code":    401,
 				"message": "Invalid username or password",
@@ -353,6 +457,7 @@ func (h *AuthHandler) adminLogin(c *gin.Context) {
 
 	// 验证用户名
 	if username != adminUser.Username {
+		h.recordAdminLoginFailure(clientIP)
 		c.JSON(http.StatusUnauthorized, gin.H{
 			"code":    401,
 			"message": "Invalid username or password",
@@ -362,6 +467,7 @@ func (h *AuthHandler) adminLogin(c *gin.Context) {
 
 	// 验证密码
 	if err := adminUser.CheckPassword(req.Password); err != nil {
+		h.recordAdminLoginFailure(clientIP)
 		c.JSON(http.StatusUnauthorized, gin.H{
 			"code":    401,
 			"message": "Invalid username or password",
@@ -369,6 +475,7 @@ func (h *AuthHandler) adminLogin(c *gin.Context) {
 		return
 	}
 
+	h.clearAdminLoginFailure(clientIP)
 	h.writeAdminLoginResponse(c, adminUser, "Login successful")
 }
 

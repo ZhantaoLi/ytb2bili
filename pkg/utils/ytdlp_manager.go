@@ -243,16 +243,19 @@ func (m *YtDlpManager) downloadFile(url string) error {
 	if err != nil {
 		return err
 	}
-	defer out.Close()
-
 	// 下载文件并显示进度
 	_, err = io.Copy(out, resp.Body)
 	if err != nil {
+		_ = out.Close()
+		os.Remove(tempFile)
+		return err
+	}
+	if err := out.Close(); err != nil {
 		os.Remove(tempFile)
 		return err
 	}
 
-	// 移动到最终位置
+	// 移动到最终位置（先关闭文件句柄，避免 Windows 下 rename 失败）
 	if err := os.Rename(tempFile, m.binaryPath); err != nil {
 		os.Remove(tempFile)
 		return err

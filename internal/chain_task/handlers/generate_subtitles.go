@@ -157,6 +157,7 @@ func (t *GenerateSubtitles) Execute(context map[string]interface{}) bool {
 	if err := utils.CopyFile(srtFilePath, enSrtFilePath); err != nil {
 		t.App.Logger.Errorf("❌ 复制英文字幕文件失败: %v", err)
 		context["error"] = fmt.Sprintf("复制英文字幕文件失败: %v", err)
+		return false
 	}
 
 	// 9. 保存字幕文件路径到 context，供后续任务使用
@@ -312,10 +313,11 @@ func runASRCommandWithTimeout(command []string, timeout time.Duration, env []str
 	return output, err
 }
 
-// truncateString 截断字符串，避免日志过长
+// truncateString 按 rune 安全截断字符串，避免切坏 UTF-8 中文字符
 func truncateString(s string, maxLen int) string {
-	if len(s) <= maxLen {
+	runes := []rune(s)
+	if len(runes) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return string(runes[:maxLen]) + "..."
 }

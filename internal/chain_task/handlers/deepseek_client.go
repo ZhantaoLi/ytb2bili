@@ -8,23 +8,28 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
 )
 
 // DeepSeekClient DeepSeek API客户端
 type DeepSeekClient struct {
 	APIKey     string
 	BaseURL    string
+	Model      string
+	MaxTokens  int
 	Client     *http.Client
 	MaxRetries int
 	RetryDelay time.Duration
 }
 
-// DeepSeekRequest API请求结构
+// DeepSeekRequest API请求结构（OpenAI 兼容顶层字段）
 type DeepSeekRequest struct {
-	Model    string            `json:"model"`
-	Messages []DeepSeekMessage `json:"messages"`
-	Stream   bool              `json:"stream"`
-	Settings *DeepSeekSettings `json:"settings,omitempty"`
+	Model       string            `json:"model"`
+	Messages    []DeepSeekMessage `json:"messages"`
+	Stream      bool              `json:"stream"`
+	Temperature float64           `json:"temperature,omitempty"`
+	MaxTokens   int               `json:"max_tokens,omitempty"`
 }
 
 // DeepSeekMessage 消息结构
@@ -63,15 +68,40 @@ type DeepSeekUsage struct {
 	TotalTokens      int `json:"total_tokens"`
 }
 
-// NewDeepSeekClient 创建DeepSeek客户端
+// NewDeepSeekClient 创建DeepSeek客户端（保留单参数签名兼容）
 func NewDeepSeekClient(apiKey string) *DeepSeekClient {
+	return NewDeepSeekClientWithConfig(types.DeepSeekTransConfig{ApiKey: apiKey})
+}
+
+// NewDeepSeekClientWithConfig 根据 DeepSeekTransConfig 创建客户端，尊重自定义 endpoint/model/timeout/max_tokens
+func NewDeepSeekClientWithConfig(cfg types.DeepSeekTransConfig) *DeepSeekClient {
+	baseURL := strings.TrimSpace(cfg.Endpoint)
+	if baseURL == "" {
+		baseURL = "https://api.deepseek.com/v1/chat/completions"
+	} else if !strings.HasSuffix(baseURL, "/chat/completions") {
+		baseURL = strings.TrimRight(baseURL, "/") + "/chat/completions"
+	}
+	model := strings.TrimSpace(cfg.Model)
+	if model == "" {
+		model = "deepseek-chat"
+	}
+	maxTokens := cfg.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 4000
+	}
+	timeout := time.Duration(cfg.Timeout) * time.Second
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
 	return &DeepSeekClient{
-		APIKey:     apiKey,
-		BaseURL:    "https://api.deepseek.com/v1/chat/completions",
+		APIKey:     strings.TrimSpace(cfg.ApiKey),
+		BaseURL:    baseURL,
+		Model:      model,
+		MaxTokens:  maxTokens,
 		MaxRetries: 3,
 		RetryDelay: 2 * time.Second,
 		Client: &http.Client{
-			Timeout: 60 * time.Second,
+			Timeout: timeout,
 		},
 	}
 }
@@ -103,8 +133,16 @@ func (c *DeepSeekClient) ChatCompletion(systemPrompt, userPrompt string) (string
 
 // doRequest 执行单次API请求
 func (c *DeepSeekClient) doRequest(systemPrompt, userPrompt string) (string, error) {
+	model := c.Model
+	if model == "" {
+		model = "deepseek-chat"
+	}
+	maxTokens := c.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 4000
+	}
 	request := DeepSeekRequest{
-		Model: "deepseek-chat",
+		Model: model,
 		Messages: []DeepSeekMessage{
 			{
 				Role:    "system",
@@ -115,11 +153,9 @@ func (c *DeepSeekClient) doRequest(systemPrompt, userPrompt string) (string, err
 				Content: userPrompt,
 			},
 		},
-		Stream: false,
-		Settings: &DeepSeekSettings{
-			Temperature: 0.3,  // 降低随机性，提高一致性
-			MaxTokens:   4000, // 增加最大token数
-		},
+		Stream:      false,
+		Temperature: 0.3, // 降低随机性，提高一致性
+		MaxTokens:   maxTokens,
 	}
 
 	jsonData, err := json.Marshal(request)

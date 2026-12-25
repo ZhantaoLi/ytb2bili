@@ -45,6 +45,9 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 		// 获取用户ID和设备ID（从请求头或上下文中）
 		userID := m.getUserID(c)
 		deviceID := m.getDeviceID(c)
+		reqPath := c.Request.URL.Path
+		reqMethod := c.Request.Method
+		statusCode := c.Writer.Status()
 
 		// 跟踪API请求
 		go func() {
@@ -53,11 +56,11 @@ func (m *Middleware) Handler() gin.HandlerFunc {
 
 			err := m.client.TrackAPIRequest(
 				ctx,
-				c.Request.URL.Path,
-				c.Request.Method,
+				reqPath,
+				reqMethod,
 				userID,
 				deviceID,
-				c.Writer.Status(),
+				statusCode,
 				duration,
 			)
 			if err != nil {

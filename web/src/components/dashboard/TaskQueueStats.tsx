@@ -100,7 +100,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
   const fetchVideos = async () => {
     try {
       setRefreshing(true);
-      const response = await apiFetch('/videos?page=1&limit=1000');
+      const response = await apiFetch('/videos?page=1&limit=500');
       const data = await response.json();
       
       console.log('视频数据响应:', data); // 调试日志
@@ -123,38 +123,42 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
     }
   };
 
+  const fetchVideoDetails = async (videoId: number) => {
+    setIsDetailLoading(true);
+    try {
+      const response = await apiFetch(`/videos/${videoId}`);
+      const data = await response.json();
+      if (data.code === 200 || data.code === 0) {
+        setDetailedVideo(data.data);
+      } else {
+        console.error('Failed to fetch video details:', data.message);
+      }
+    } catch (error) {
+      console.error('Error fetching video details:', error);
+    } finally {
+      setIsDetailLoading(false);
+    }
+  };
+
   const handleToggleDetails = async (videoId: number) => {
     if (expandedVideoId === videoId) {
       setExpandedVideoId(null);
       setDetailedVideo(null);
     } else {
       setExpandedVideoId(videoId);
-      setIsDetailLoading(true);
-      try {
-        const response = await apiFetch(`/videos/${videoId}`);
-        const data = await response.json();
-        if (data.code === 200 || data.code === 0) {
-          setDetailedVideo(data.data);
-        } else {
-          console.error('Failed to fetch video details:', data.message);
-        }
-      } catch (error) {
-        console.error('Error fetching video details:', error);
-      } finally {
-        setIsDetailLoading(false);
-      }
+      await fetchVideoDetails(videoId);
     }
   };
 
   const handleRetryStep = async (videoId: number, stepName: string) => {
     try {
-      const response = await apiFetch(`/videos/${videoId}/steps/${stepName}/retry`, {
+      const response = await apiFetch(`/videos/${videoId}/steps/${encodeURIComponent(stepName)}/retry`, {
         method: 'POST',
       });
       const data = await response.json();
       if (data.code === 200 || data.code === 0) {
-        // 刷新详情
-        handleToggleDetails(videoId);
+        // 刷新详情而不是折叠面板
+        await fetchVideoDetails(videoId);
       } else {
         console.error('Failed to retry step:', data.message);
       }
@@ -284,7 +288,10 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
           {tabs.map(tab => (
             <button
               key={tab.key}
-              onClick={() => setActiveTab(tab.key as TabType)}
+              onClick={() => {
+                setActiveTab(tab.key as TabType);
+                setCurrentPage(1);
+              }}
               className={`pb-3 px-1 text-xs md:text-sm font-medium border-b-2 transition-colors ${
                 activeTab === tab.key
                   ? 'border-blue-500 text-blue-600'
@@ -595,7 +602,7 @@ const TaskStepDetail = ({ steps, onRetry }: { steps: TaskStep[], onRetry: (stepN
     <div className="space-y-3">
       <h5 className="font-semibold text-gray-800 dark:text-gray-200">任务步骤</h5>
       <ul className="space-y-2">
-        {steps.sort((a, b) => a.step_order - b.step_order).map(step => (
+        {[...steps].sort((a, b) => a.step_order - b.step_order).map(step => (
           <li key={step.step_name} className="p-3 bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-white/[0.05]">
             <div className="flex items-center justify-between">
               <div className="flex-1">

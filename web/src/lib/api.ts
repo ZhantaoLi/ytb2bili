@@ -19,7 +19,7 @@ export const getApiBaseUrl = (): string => {
   if (process.env.NODE_ENV === 'development') {
     return '/api/v1';
   }
-  return process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8096/api/v1';
+  return process.env.NEXT_PUBLIC_API_URL || '/api/v1';
 };
 
 /**
@@ -66,12 +66,26 @@ api.interceptors.request.use(
   }
 );
 
+const handleUnauthorizedResponse = (url?: string) => {
+  if (typeof window === 'undefined') return;
+  const target = url || '';
+  if (target.includes('/auth/admin/login') || target.includes('/auth/admin/setup')) {
+    return;
+  }
+  localStorage.removeItem('admin_token');
+  localStorage.removeItem('admin_user');
+  window.dispatchEvent(new Event('auth:unauthorized'));
+};
+
 // 响应拦截器
 api.interceptors.response.use(
   (response) => {
     return response.data;
   },
   (error) => {
+    if (error?.response?.status === 401) {
+      handleUnauthorizedResponse(error?.config?.url);
+    }
     console.error('API Error:', error);
     return Promise.reject(error);
   }
@@ -124,7 +138,7 @@ export const videoApi = {
 
   // 重试任务步骤
   retryTaskStep: (videoId: string, stepName: string): Promise<ApiResponse> => {
-    return api.post(`/videos/${videoId}/steps/${stepName}/retry`);
+    return api.post(`/videos/${encodeURIComponent(videoId)}/steps/${encodeURIComponent(stepName)}/retry`);
   },
 
   // 提交新视频
@@ -176,11 +190,17 @@ export const apiFetch = async (endpoint: string, options?: RequestInit): Promise
     }
   }
 
-  return fetch(url, {
+  const response = await fetch(url, {
     ...options,
     credentials: 'include',
     headers,
   });
+
+  if (response.status === 401) {
+    handleUnauthorizedResponse(endpoint);
+  }
+
+  return response;
 };
 
 export default api;

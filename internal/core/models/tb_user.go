@@ -9,7 +9,7 @@ const TableNameTbUser = "tb_user"
 
 type TBUser struct {
 	Id       string `gorm:"column:id;primaryKey;comment:主键" json:"id"` // 参数主键
-	Username string `gorm:"size:500;column:user_name;comment:登录名" json:"user_name"`
+	Username string `gorm:"size:500;column:user_name;uniqueIndex;comment:登录名" json:"user_name"`
 	Email    string `gorm:"size:255;column:email;comment:邮箱" json:"email"`
 	PassWord string `gorm:"size:255;column:pass_word;comment:密码" json:"pass_word"`
 	NickName string `gorm:"size:64;column:nick_name;comment:昵称" json:"nick_name"`

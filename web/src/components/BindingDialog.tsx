@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, Fragment } from 'react';
+import { useState, useEffect, useCallback, useRef, Fragment } from 'react';
 import { Dialog, Transition } from '@headlessui/react';
 import { X, RefreshCw, Loader2, QrCode as QrCodeIcon, CheckCircle2, AlertCircle } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
@@ -42,12 +42,27 @@ export default function BindingDialog({
   const [status, setStatus] = useState<BindingStatus>('loading');
   const [qrCodeData, setQrCodeData] = useState<QRCodeData | null>(null);
   const [message, setMessage] = useState('');
-  const [pollingInterval, setPollingInterval] = useState<NodeJS.Timeout | null>(null);
   const [countdown, setCountdown] = useState(300); // 5分钟倒计时
+  const pollingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const isActiveRef = useRef(false);
+
+  const stopPolling = useCallback(() => {
+    if (pollingIntervalRef.current) {
+      clearInterval(pollingIntervalRef.current);
+      pollingIntervalRef.current = null;
+    }
+  }, []);
 
   // 轮询绑定状态
   const startPolling = useCallback((qrCodeKey: string) => {
-    const interval = setInterval(async () => {
+    stopPolling();
+    if (!isActiveRef.current) return;
+
+    pollingIntervalRef.current = setInterval(async () => {
+      if (!isActiveRef.current) {
+        stopPolling();
+        return;
+      }
       try {
         const response = await apiFetch('/accounts/poll', {
           method: 'POST',
@@ -56,6 +71,7 @@ export default function BindingDialog({
         });
 
         const data: { code: number; data: PollResponse } = await response.json();
+        if (!isActiveRef.current) return;
 
         if (data.code === 200 && data.data) {
           const pollData = data.data;
@@ -69,21 +85,21 @@ export default function BindingDialog({
             case 'bound':
               setStatus('bound');
               setMessage(`绑定成功！欢迎 ${pollData.username}`);
-              clearInterval(interval);
-              setPollingInterval(null);
+              stopPolling();
               
               // 延迟关闭对话框
               setTimeout(() => {
-                onSuccess();
-                onClose();
+                if (isActiveRef.current) {
+                  onSuccess();
+                  onClose();
+                }
               }, 1500);
               break;
               
             case 'expired':
               setStatus('expired');
               setMessage('二维码已过期，请刷新重试');
-              clearInterval(interval);
-              setPollingInterval(null);
+              stopPolling();
               break;
               
             default:
@@ -94,12 +110,11 @@ export default function BindingDialog({
         console.error('Failed to poll status:', error);
       }
     }, 2000); // 每2秒轮询一次
-
-    setPollingInterval(interval);
-  }, [onSuccess, onClose]);
+  }, [onSuccess, onClose, stopPolling]);
 
   // 生成二维码
   const generateQRCode = useCallback(async () => {
+    stopPolling();
     setStatus('loading');
     setMessage('正在生成二维码...');
     
@@ -114,6 +129,7 @@ export default function BindingDialog({
       });
 
       const data = await response.json();
+      if (!isActiveRef.current) return;
 
       if (data.code === 200 && data.data) {
         console.log('QR Code generated:', data.data);
@@ -129,11 +145,12 @@ export default function BindingDialog({
         setMessage(data.message || '生成二维码失败');
       }
     } catch (error) {
+      if (!isActiveRef.current) return;
       console.error('Failed to generate QR code:', error);
       setStatus('error');
       setMessage('生成二维码失败，请重试');
     }
-  }, [platform, platformName, userId, startPolling]);
+  }, [platform, platformName, userId, startPolling, stopPolling]);
 
   // 倒计时
   useEffect(() => {
@@ -155,42 +172,38 @@ export default function BindingDialog({
 
   // 监听状态变化清理轮询
   useEffect(() => {
-    if (status === 'expired' && pollingInterval) {
-      clearInterval(pollingInterval);
-      setPollingInterval(null);
+    if (status === 'expired') {
+      stopPolling();
     }
-  }, [status, pollingInterval]);
+  }, [status, stopPolling]);
 
   // 初始化
   useEffect(() => {
+    isActiveRef.current = isOpen;
     if (isOpen) {
       generateQRCode();
+    } else {
+      stopPolling();
     }
     
     return () => {
-      if (pollingInterval) {
-        clearInterval(pollingInterval);
-      }
+      isActiveRef.current = false;
+      stopPolling();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
   // 刷新二维码
   const handleRefresh = () => {
-    if (pollingInterval) {
-      clearInterval(pollingInterval);
-      setPollingInterval(null);
-    }
+    stopPolling();
     setQrCodeData(null);
     generateQRCode();
   };
 
   // 关闭对话框
   const handleClose = () => {
-    if (pollingInterval) {
-      clearInterval(pollingInterval);
-      setPollingInterval(null);
-    }
+    isActiveRef.current = false;
+    stopPolling();
     setQrCodeData(null);
     setStatus('loading');
     setCountdown(300);

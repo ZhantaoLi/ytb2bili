@@ -439,7 +439,10 @@ func (s *TaskStepService) ResetAllRunningTasks() error {
 	// 重置所有状态为 Running 的任务步骤为 Pending
 	result := tx.Model(&model.TaskStep{}).
 		Where("status = ?", model.TaskStepStatusRunning).
-		Update("status", model.TaskStepStatusPending)
+		Updates(map[string]interface{}{
+			"status":     model.TaskStepStatusPending,
+			"start_time": nil,
+		})
 
 	if result.Error != nil {
 		tx.Rollback()

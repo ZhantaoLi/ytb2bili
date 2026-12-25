@@ -132,6 +132,14 @@ func (h *SubtitleHandler) saveVideoSubtitles(c *gin.Context) {
 	isExisting := false
 
 	if err == nil {
+		// 拒绝覆盖正在运行中的任务，避免并发修改目录与状态机
+		if !existingVideo.DeletedAt.Valid && (existingVideo.Status == "002" || existingVideo.Status == "201" || existingVideo.Status == "301") {
+			c.JSON(http.StatusConflict, gin.H{
+				"success": false,
+				"message": fmt.Sprintf("视频 %s 正在处理中（状态 %s），请等待完成后再提交", videoID, existingVideo.Status),
+			})
+			return
+		}
 		// 找到了记录（可能是已删除的），更新字段
 		isExisting = true
 		wasDeleted := existingVideo.DeletedAt.Valid

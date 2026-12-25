@@ -38,10 +38,11 @@ var (
 
 // AppLifecycle 应用程序生命周期
 type AppLifecycle struct {
-	server *core.AppServer
-	cron   *cron.Cron
-	db     *gorm.DB
-	logger *zap.SugaredLogger
+	server       *core.AppServer
+	cron         *cron.Cron
+	db           *gorm.DB
+	videoHandler *handler.VideoHandler
+	logger       *zap.SugaredLogger
 }
 
 func runServerAsync(run func() error, logger *zap.SugaredLogger) <-chan error {
@@ -84,6 +85,10 @@ func (l *AppLifecycle) OnStop(ctx context.Context) error {
 		if err := l.server.Shutdown(ctx); err != nil {
 			firstErr = err
 		}
+	}
+
+	if l.videoHandler != nil {
+		l.videoHandler.WaitManualUploads()
 	}
 
 	if l.db != nil {
@@ -187,12 +192,13 @@ func main() {
 		// }),
 
 		// 生命周期管理
-		fx.Provide(func(server *core.AppServer, task *cron.Cron, db *gorm.DB, logger *zap.SugaredLogger) *AppLifecycle {
+		fx.Provide(func(server *core.AppServer, task *cron.Cron, db *gorm.DB, videoHandler *handler.VideoHandler, logger *zap.SugaredLogger) *AppLifecycle {
 			return &AppLifecycle{
-				server: server,
-				cron:   task,
-				db:     db,
-				logger: logger,
+				server:       server,
+				cron:         task,
+				db:           db,
+				videoHandler: videoHandler,
+				logger:       logger,
 			}
 		}),
 

@@ -4,16 +4,16 @@ services:
     container_name: ytb2bili-mysql
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: your_password
-      MYSQL_DATABASE: bili_up
-      MYSQL_USER: ytb2bili
-      MYSQL_PASSWORD: ytb2bili@123
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-your_password}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-bili_up}
+      MYSQL_USER: ${MYSQL_USER:-ytb2bili}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-ytb2bili@123}
     volumes:
       - ./mysql_data:/var/lib/mysql
     ports:
-      - "3309:3306"
+      - "127.0.0.1:3309:3306"
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-pyour_password"]
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p$$MYSQL_ROOT_PASSWORD"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -30,6 +30,8 @@ services:
       - "8096:8096"
     volumes:
       - ./config.toml:/app/config.toml
+      - ./data:/app/data
+      - ./bili_up:/root/.bili_up
       - ./logs:/app/logs
       - ./downloads:/app/downloads
     environment:

@@ -27,8 +27,11 @@ RUN ARCHIVE="ytb2bili-linux-${TARGETARCH}.tar.gz" \
     && chmod +x ./ytb2bili
 
 # 创建数据目录
-RUN mkdir -p ./logs ./downloads
+RUN mkdir -p ./data ./logs ./downloads
 
 EXPOSE 8096
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -fsS http://localhost:8096/health >/dev/null || exit 1
 
 CMD ["./ytb2bili"]

@@ -46,7 +46,7 @@ export default function ScheduleManager({ onVideoSelect }: ScheduleManagerProps)
   const fetchVideos = async () => {
     try {
       setRefreshing(true);
-      const response = await apiFetch('/videos?page=1&limit=1000');
+      const response = await apiFetch('/videos?page=1&limit=500');
       const data = await response.json();
       
       if ((data.code === 0 || data.code === 200) && data.data) {

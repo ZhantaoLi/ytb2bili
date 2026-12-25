@@ -81,6 +81,8 @@ func (h *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/x-icon")
 	}
 	
-	// 提供文件
-	http.FileServer(http.FS(h.fs)).ServeHTTP(w, r)
+	// 提供文件（使用解析后的 path，避免 SPA 回退时 FileServer 按原路径返回 404）
+	r2 := r.Clone(r.Context())
+	r2.URL.Path = "/" + strings.TrimPrefix(path, "/")
+	http.FileServer(http.FS(h.fs)).ServeHTTP(w, r2)
 }

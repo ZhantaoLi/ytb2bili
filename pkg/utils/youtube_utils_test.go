@@ -29,6 +29,11 @@ func TestExtractVideoID(t *testing.T) {
 			want:  "BV1xx411c7mD_p2",
 		},
 		{
+			name:  "b23.tv short url",
+			input: "https://b23.tv/BV1xx411c7mD",
+			want:  "BV1xx411c7mD",
+		},
+		{
 			name:  "bilibili url ignores unsafe page traversal",
 			input: "https://www.bilibili.com/video/BV1xx411c7mD?p=/../../etc",
 			want:  "BV1xx411c7mD",
