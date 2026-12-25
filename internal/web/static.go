@@ -81,8 +81,13 @@ func (h *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/x-icon")
 	}
 	
-	// 提供文件（使用解析后的 path，避免 SPA 回退时 FileServer 按原路径返回 404）
+	// 提供文件（使用解析后的 path，避免 SPA 回退时 FileServer 按原路径返回 404；index.html 走 "/" 避免 301 重定向）
 	r2 := r.Clone(r.Context())
-	r2.URL.Path = "/" + strings.TrimPrefix(path, "/")
+	cleanPath := strings.TrimPrefix(path, "/")
+	if cleanPath == "index.html" {
+		r2.URL.Path = "/"
+	} else {
+		r2.URL.Path = "/" + cleanPath
+	}
 	http.FileServer(http.FS(h.fs)).ServeHTTP(w, r2)
 }
