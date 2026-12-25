@@ -32,32 +32,40 @@ type staticHandler struct {
 }
 
 func (h *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, "/")
-	
+	path := strings.Trim(r.URL.Path, "/")
+
 	// 如果路径为空，提供 index.html
 	if path == "" {
 		path = "index.html"
 	}
-	
-	// 对于 SPA 路由，如果文件不存在且不是 API 请求，返回 index.html
+
+	// 对于 SPA 路由，优先解析真实文件或目录 index.html，避免 embed.FS 因尾部斜杠报错回退到首页
 	if !strings.HasPrefix(path, "api/") && !strings.HasPrefix(path, "_next/") {
-		if _, err := fs.Stat(h.fs, path); err != nil {
-			// 文件不存在，检查是否有相应的 HTML 文件
-			if !strings.HasSuffix(path, ".html") && !strings.Contains(path, ".") {
-				// 尝试添加 .html 后缀
-				htmlPath := path + ".html"
-				if _, err := fs.Stat(h.fs, htmlPath); err == nil {
+		if info, err := fs.Stat(h.fs, path); err != nil {
+			// 文件不存在，优先尝试 <path>/index.html，其次 <path>.html，最后回退到根 index.html
+			dirIndex := path + "/index.html"
+			htmlPath := path + ".html"
+			if _, dirErr := fs.Stat(h.fs, dirIndex); dirErr == nil {
+				path = dirIndex
+			} else if !strings.HasSuffix(path, ".html") && !strings.Contains(path, ".") {
+				if _, htmlErr := fs.Stat(h.fs, htmlPath); htmlErr == nil {
 					path = htmlPath
 				} else {
-					// 回退到 index.html (SPA 路由)
 					path = "index.html"
 				}
 			} else {
 				path = "index.html"
 			}
+		} else if info.IsDir() {
+			dirIndex := path + "/index.html"
+			if _, dirErr := fs.Stat(h.fs, dirIndex); dirErr == nil {
+				path = dirIndex
+			} else {
+				path = "index.html"
+			}
 		}
 	}
-	
+
 	// 设置正确的 Content-Type
 	ext := filepath.Ext(path)
 	switch ext {
@@ -80,12 +88,14 @@ func (h *staticHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case ".ico":
 		w.Header().Set("Content-Type", "image/x-icon")
 	}
-	
-	// 提供文件（使用解析后的 path，避免 SPA 回退时 FileServer 按原路径返回 404；index.html 走 "/" 避免 301 重定向）
+
+	// 将 index.html 映射为 "/" 或 "/<dir>/"，避免 http.FileServer 返回 301 重定向
 	r2 := r.Clone(r.Context())
 	cleanPath := strings.TrimPrefix(path, "/")
 	if cleanPath == "index.html" {
 		r2.URL.Path = "/"
+	} else if strings.HasSuffix(cleanPath, "/index.html") {
+		r2.URL.Path = "/" + strings.TrimSuffix(cleanPath, "index.html")
 	} else {
 		r2.URL.Path = "/" + cleanPath
 	}

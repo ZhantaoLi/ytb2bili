@@ -91,7 +91,7 @@ func NotImplemented(c *gin.Context, message string) {
 
 // GenerateBindingQRCodeRequest 生成绑定二维码请求
 type GenerateBindingQRCodeRequest struct {
-	Platform string `json:"platform" binding:"required"` // 平台: bilibili, youtube, douyin, kuaishou
+	Platform string `json:"platform" binding:"required"` // 平台: bilibili, youtube, douyin
 	UserID   string `json:"user_id" binding:"required"`  // Firebase用户ID
 }
 
@@ -125,7 +125,6 @@ func (h *AccountsHandler) GenerateBindingQRCode(c *gin.Context) {
 		"bilibili": true,
 		"youtube":  true,
 		"douyin":   true,
-		"kuaishou": true,
 	}
 	if !validPlatforms[req.Platform] {
 		BadRequest(c, "不支持的平台")
@@ -186,9 +185,6 @@ func (h *AccountsHandler) generatePlatformQRCode(platform, qrCodeKey string) (qr
 
 	case "douyin":
 		return "", "", fmt.Errorf("抖音平台暂未实现")
-
-	case "kuaishou":
-		return "", "", fmt.Errorf("快手平台暂未实现")
 
 	default:
 		return "", "", fmt.Errorf("不支持的平台: %s", platform)

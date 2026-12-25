@@ -70,26 +70,6 @@ export default function AccountsPage() {
       bgColor: 'from-black to-gray-800',
       description: '绑定抖音账号，自动发布短视频到抖音',
       isSupported: false
-    },
-    {
-      platform: 'kuaishou',
-      name: '快手',
-      connected: false,
-      icon: '⚡',
-      color: 'bg-orange-500',
-      bgColor: 'from-orange-500 to-orange-600',
-      description: '绑定快手账号，覆盖更多用户群体',
-      isSupported: false
-    },
-    {
-      platform: 'wechat_channels',
-      name: '微信视频号',
-      connected: false,
-      icon: '💬',
-      color: 'bg-green-500',
-      bgColor: 'from-green-500 to-green-600',
-      description: '绑定微信视频号账号，拓展视频分发渠道',
-      isSupported: false
     }
   ]);
   const [isChecking, setIsChecking] = useState(true);
