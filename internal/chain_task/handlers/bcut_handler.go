@@ -197,13 +197,9 @@ func (h *BcutHandler) downloadYouTubeSubtitle(context map[string]interface{}) (b
 	videoURL := downloadTask.getVideoURL()
 	languages := preferredYouTubeSubtitleLanguages()
 	outputBase := filepath.Join(h.StateManager.CurrentDir, "youtube_captions")
-	proxyURL := ""
-	if h.App.Config.ProxyConfig != nil {
-		proxyURL = h.App.Config.ProxyConfig.ProxyHost
-	}
-	useProxy := h.App.Config.ProxyConfig != nil &&
-		h.App.Config.ProxyConfig.UseProxy &&
-		strings.TrimSpace(proxyURL) != ""
+	proxyCfg := h.App.Config.GetProxyConfig()
+	proxyURL := proxyCfg.ProxyHost
+	useProxy := proxyCfg.UseProxy && strings.TrimSpace(proxyURL) != ""
 
 	var lastErr error
 	for _, proxyURL := range subtitleProxyAttempts(useProxy, proxyURL) {
@@ -299,14 +295,22 @@ func copyLocalFile(src, dst string) error {
 
 func (h *BcutHandler) transcribeAudio(audioPath string) (map[string]interface{}, error) {
 	duration := probeAudioDuration(audioPath)
-	if duration <= bcutSegmentSeconds {
+	needSegment := duration > bcutSegmentSeconds
+	if duration <= 0 {
+		// ffprobe 不可用或失败时，按文件体积兜底（> 20MB 仍执行分段避免整文件读入内存）
+		if fi, err := os.Stat(audioPath); err == nil && fi.Size() > 20*1024*1024 {
+			needSegment = true
+		}
+	}
+	if !needSegment {
 		return h.transcribeAudioFile(audioPath)
 	}
 
-	segmentPaths, err := h.splitAudioForBcut(audioPath, bcutSegmentSeconds)
+	segmentsDir, segmentPaths, err := h.splitAudioForBcut(audioPath, bcutSegmentSeconds)
 	if err != nil {
 		return nil, err
 	}
+	defer os.RemoveAll(segmentsDir)
 
 	combined := map[string]interface{}{}
 	var combinedUtterances []interface{}
@@ -399,10 +403,14 @@ func (h *BcutHandler) resetUploadState() {
 	h.taskID = ""
 }
 
-func (h *BcutHandler) splitAudioForBcut(audioPath string, segmentSeconds int) ([]string, error) {
-	segmentsDir := filepath.Join(h.StateManager.CurrentDir, "bcut_segments", fmt.Sprintf("%d", os.Getpid()))
-	if err := os.MkdirAll(segmentsDir, 0755); err != nil {
-		return nil, err
+func (h *BcutHandler) splitAudioForBcut(audioPath string, segmentSeconds int) (string, []string, error) {
+	segmentsRoot := filepath.Join(h.StateManager.CurrentDir, "bcut_segments")
+	if err := os.MkdirAll(segmentsRoot, 0755); err != nil {
+		return "", nil, err
+	}
+	segmentsDir, err := os.MkdirTemp(segmentsRoot, "run-*")
+	if err != nil {
+		return "", nil, err
 	}
 
 	outputPattern := filepath.Join(segmentsDir, "segment_%04d.mp3")
@@ -421,18 +429,21 @@ func (h *BcutHandler) splitAudioForBcut(audioPath string, segmentSeconds int) ([
 	}
 	output, err := runASRCommandWithTimeout(command, defaultASRSplitCommandTimeout, nil)
 	if err != nil {
-		return nil, fmt.Errorf("ffmpeg 切分必剪音频失败: %v, output=%s", err, strings.TrimSpace(string(output)))
+		_ = os.RemoveAll(segmentsDir)
+		return "", nil, fmt.Errorf("ffmpeg 切分必剪音频失败: %v, output=%s", err, strings.TrimSpace(string(output)))
 	}
 
 	segments, err := filepath.Glob(filepath.Join(segmentsDir, "segment_*.mp3"))
 	if err != nil {
-		return nil, err
+		_ = os.RemoveAll(segmentsDir)
+		return "", nil, err
 	}
 	if len(segments) == 0 {
-		return nil, fmt.Errorf("ffmpeg 未生成必剪音频片段")
+		_ = os.RemoveAll(segmentsDir)
+		return "", nil, fmt.Errorf("ffmpeg 未生成必剪音频片段")
 	}
 	sort.Strings(segments)
-	return segments, nil
+	return segmentsDir, segments, nil
 }
 
 // requestUpload 申请上传
@@ -450,16 +461,42 @@ func (h *BcutHandler) requestUpload(fileSize int) error {
 		return err
 	}
 
-	data := respData["data"].(map[string]interface{})
-	h.uploadID = data["upload_id"].(string)
-	h.resourceID = data["resource_id"].(string)
-	h.inBossKey = data["in_boss_key"].(string)
-	h.perSize = int(data["per_size"].(float64))
+	data, ok := respData["data"].(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("bcut requestUpload 响应缺少 data 字段")
+	}
+	uploadID, ok := data["upload_id"].(string)
+	if !ok || uploadID == "" {
+		return fmt.Errorf("bcut requestUpload 响应缺少 upload_id")
+	}
+	resourceID, ok := data["resource_id"].(string)
+	if !ok || resourceID == "" {
+		return fmt.Errorf("bcut requestUpload 响应缺少 resource_id")
+	}
+	inBossKey, ok := data["in_boss_key"].(string)
+	if !ok || inBossKey == "" {
+		return fmt.Errorf("bcut requestUpload 响应缺少 in_boss_key")
+	}
+	perSizeFloat, ok := data["per_size"].(float64)
+	if !ok || int(perSizeFloat) <= 0 {
+		return fmt.Errorf("bcut requestUpload 响应 per_size 无效")
+	}
+	uploadURLs, ok := data["upload_urls"].([]interface{})
+	if !ok || len(uploadURLs) == 0 {
+		return fmt.Errorf("bcut requestUpload 响应缺少 upload_urls")
+	}
 
-	uploadURLs := data["upload_urls"].([]interface{})
+	h.uploadID = uploadID
+	h.resourceID = resourceID
+	h.inBossKey = inBossKey
+	h.perSize = int(perSizeFloat)
 	h.uploadURLs = make([]string, len(uploadURLs))
-	for i, url := range uploadURLs {
-		h.uploadURLs[i] = url.(string)
+	for i, rawURL := range uploadURLs {
+		u, ok := rawURL.(string)
+		if !ok || u == "" {
+			return fmt.Errorf("bcut requestUpload 响应 upload_urls[%d] 无效", i)
+		}
+		h.uploadURLs[i] = u
 	}
 
 	h.clips = len(h.uploadURLs)
@@ -472,8 +509,15 @@ func (h *BcutHandler) requestUpload(fileSize int) error {
 
 // uploadParts 上传音频分片
 func (h *BcutHandler) uploadParts(fileData []byte) error {
+	if h.perSize <= 0 {
+		return fmt.Errorf("无效的分片大小: %d", h.perSize)
+	}
+	client := &http.Client{Timeout: 60 * time.Second}
 	for i := 0; i < h.clips; i++ {
 		start := i * h.perSize
+		if start >= len(fileData) {
+			break
+		}
 		end := start + h.perSize
 		if end > len(fileData) {
 			end = len(fileData)
@@ -481,25 +525,27 @@ func (h *BcutHandler) uploadParts(fileData []byte) error {
 
 		fmt.Printf("📤 上传分片 %d/%d: %d-%d bytes\n", i+1, h.clips, start, end)
 
-		req, err := http.NewRequest("PUT", h.uploadURLs[i], bytes.NewReader(fileData[start:end]))
+		etag, err := func() (string, error) {
+			req, err := http.NewRequest("PUT", h.uploadURLs[i], bytes.NewReader(fileData[start:end]))
+			if err != nil {
+				return "", fmt.Errorf("创建上传请求失败: %v", err)
+			}
+			req.Header.Set("Content-Type", "application/octet-stream")
+
+			resp, err := client.Do(req)
+			if err != nil {
+				return "", fmt.Errorf("上传分片 %d 失败: %v", i, err)
+			}
+			defer resp.Body.Close()
+
+			if resp.StatusCode != http.StatusOK {
+				return "", fmt.Errorf("上传分片 %d 失败，状态码: %d", i, resp.StatusCode)
+			}
+			return strings.Trim(resp.Header.Get("ETag"), "\""), nil
+		}()
 		if err != nil {
-			return fmt.Errorf("创建上传请求失败: %v", err)
+			return err
 		}
-
-		req.Header.Set("Content-Type", "application/octet-stream")
-
-		client := &http.Client{Timeout: 60 * time.Second}
-		resp, err := client.Do(req)
-		if err != nil {
-			return fmt.Errorf("上传分片 %d 失败: %v", i, err)
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("上传分片 %d 失败，状态码: %d", i, resp.StatusCode)
-		}
-
-		etag := strings.Trim(resp.Header.Get("ETag"), "\"")
 		h.etags = append(h.etags, etag)
 
 		fmt.Printf("✅ 分片 %d 上传成功，ETag: %s\n", i+1, etag)
@@ -522,8 +568,15 @@ func (h *BcutHandler) commitUpload() error {
 	if err != nil {
 		return err
 	}
-	data := respData["data"].(map[string]interface{})
-	h.downloadURL = data["download_url"].(string)
+	data, ok := respData["data"].(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("bcut commitUpload 响应缺少 data 字段")
+	}
+	downloadURL, ok := data["download_url"].(string)
+	if !ok || downloadURL == "" {
+		return fmt.Errorf("bcut commitUpload 响应缺少 download_url")
+	}
+	h.downloadURL = downloadURL
 
 	fmt.Println("✅ 上传提交成功")
 	return nil
@@ -541,8 +594,15 @@ func (h *BcutHandler) createTask() error {
 		return err
 	}
 
-	data := respData["data"].(map[string]interface{})
-	h.taskID = data["task_id"].(string)
+	data, ok := respData["data"].(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("bcut createTask 响应缺少 data 字段")
+	}
+	taskID, ok := data["task_id"].(string)
+	if !ok || taskID == "" {
+		return fmt.Errorf("bcut createTask 响应缺少 task_id")
+	}
+	h.taskID = taskID
 
 	fmt.Printf("✅ 任务创建成功 - TaskID: %s\n", h.taskID)
 	return nil
@@ -557,7 +617,10 @@ func (h *BcutHandler) queryResult() (map[string]interface{}, error) {
 		return nil, err
 	}
 
-	data := respData["data"].(map[string]interface{})
+	data, ok := respData["data"].(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("bcut queryResult 响应缺少 data 字段")
+	}
 	return data, nil
 }
 
@@ -575,7 +638,11 @@ func (h *BcutHandler) queryResultWithRetry(maxRetries int, interval time.Duratio
 			return nil, err
 		}
 
-		state := int(result["state"].(float64))
+		stateFloat, ok := result["state"].(float64)
+		if !ok {
+			return nil, fmt.Errorf("bcut queryResult 响应缺少 state 字段")
+		}
+		state := int(stateFloat)
 
 		switch state {
 		case 4: // 成功

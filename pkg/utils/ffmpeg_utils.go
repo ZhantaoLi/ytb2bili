@@ -2,6 +2,8 @@ package utils
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // TranscodeVideo 使用 H.264 编码器转码视频文件
@@ -68,10 +71,14 @@ func ExtractWaveAudio(inputFile, outputFile string) error {
 	return nil
 }
 
-// ExtractAudio 从视频文件中分离出音频
+// ExtractAudio 从视频文件中分离出音频（带 30 分钟超时与 stderr 捕获）
 func ExtractAudio(inputFile, outputFile string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+
 	// 构造 ffmpeg 命令
-	cmd := exec.Command(
+	cmd := exec.CommandContext(
+		ctx,
 		"ffmpeg",
 		"-y",
 		"-i", inputFile, // 输入文件
@@ -80,13 +87,23 @@ func ExtractAudio(inputFile, outputFile string) error {
 		outputFile, // 输出文件
 	)
 
-	// 设置标准输出和标准错误
+	var stderrBuf bytes.Buffer
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = &stderrBuf
 
 	// 执行命令
 	err := cmd.Run()
 	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("ffmpeg 提取音频超时(30m)")
+		}
+		errMsg := strings.TrimSpace(stderrBuf.String())
+		if len(errMsg) > 1000 {
+			errMsg = errMsg[len(errMsg)-1000:]
+		}
+		if errMsg != "" {
+			return fmt.Errorf("ffmpeg 执行失败: %v: %s", err, errMsg)
+		}
 		return fmt.Errorf("ffmpeg 执行失败: %v", err)
 	}
 

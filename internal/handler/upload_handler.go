@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/ZhantaoLi/ytb2bili/internal/core"
+	"github.com/ZhantaoLi/ytb2bili/internal/storage"
 	"github.com/ZhantaoLi/ytb2bili/pkg/cos"
 	bilibili2 "github.com/difyz9/bilibili-go-sdk/bilibili"
 	"github.com/google/uuid"
@@ -53,8 +54,11 @@ type UploadVideoResponse struct {
 
 // uploadVideo 上传视频文件（使用 COS 优化，不使用临时文件）
 func (h *UploadHandler) uploadVideo(c *gin.Context) {
-	// 处理文件上传
+	// 处理文件上传（兼容前端 file 与 video 两种表单字段名）
 	file, err := c.FormFile("video")
+	if err != nil {
+		file, err = c.FormFile("file")
+	}
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
@@ -63,23 +67,27 @@ func (h *UploadHandler) uploadVideo(c *gin.Context) {
 		return
 	}
 
-	// 获取登录信息
-	loginInfoStr := c.PostForm("login_info")
-	if loginInfoStr == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Login info is required",
-		})
-		return
-	}
-
+	// 获取登录信息（未传 login_info 时回退读取服务端已绑定的 B 站登录信息）
 	var loginInfo bilibili2.LoginInfo
-	if err := json.Unmarshal([]byte(loginInfoStr), &loginInfo); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "Invalid login info: " + err.Error(),
-		})
-		return
+	loginInfoStr := strings.TrimSpace(c.PostForm("login_info"))
+	if loginInfoStr != "" {
+		if err := json.Unmarshal([]byte(loginInfoStr), &loginInfo); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"code":    400,
+				"message": "Invalid login info: " + err.Error(),
+			})
+			return
+		}
+	} else {
+		stored, loadErr := storage.GetDefaultStore().Load()
+		if loadErr != nil || stored == nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"code":    400,
+				"message": "Login info is required (please bind a Bilibili account first)",
+			})
+			return
+		}
+		loginInfo = *stored
 	}
 
 	log.Printf("🚀 Starting COS-optimized video upload: filename=%s, size=%d", file.Filename, file.Size)

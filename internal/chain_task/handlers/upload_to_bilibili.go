@@ -71,12 +71,17 @@ func (t *UploadToBilibili) fetchAndSaveMetadata(videoID string) error {
 		}
 	}
 	if cookiesPath == "" {
-		configDir := filepath.Dir(t.App.Config.Path)
-		candidate := filepath.Join(configDir, "cookies.txt")
-		if _, err := os.Stat(candidate); err == nil {
-			cookiesPath = candidate
-		} else if _, err := os.Stat("cookies.txt"); err == nil {
-			cookiesPath = "cookies.txt"
+		if t.App != nil && t.App.Config != nil && t.App.Config.Path != "" {
+			configDir := filepath.Dir(t.App.Config.Path)
+			candidate := filepath.Join(configDir, "cookies.txt")
+			if _, err := os.Stat(candidate); err == nil {
+				cookiesPath = candidate
+			}
+		}
+		if cookiesPath == "" {
+			if _, err := os.Stat("cookies.txt"); err == nil {
+				cookiesPath = "cookies.txt"
+			}
 		}
 	}
 	if cookiesPath != "" {
@@ -85,8 +90,11 @@ func (t *UploadToBilibili) fetchAndSaveMetadata(videoID string) error {
 	}
 
 	// 添加代理
-	if t.App.Config != nil && t.App.Config.ProxyConfig != nil && t.App.Config.ProxyConfig.UseProxy && t.App.Config.ProxyConfig.ProxyHost != "" {
-		command = append(command, "--proxy", t.App.Config.ProxyConfig.ProxyHost)
+	if t.App != nil && t.App.Config != nil {
+		proxyCfg := t.App.Config.GetProxyConfig()
+		if proxyCfg.UseProxy && proxyCfg.ProxyHost != "" {
+			command = append(command, "--proxy", proxyCfg.ProxyHost)
+		}
 	}
 	command = append(command, "--", videoURL)
 

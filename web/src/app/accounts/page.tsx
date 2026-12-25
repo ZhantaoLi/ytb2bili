@@ -58,8 +58,8 @@ export default function AccountsPage() {
       icon: '▶️',
       color: 'bg-red-600',
       bgColor: 'from-red-500 to-red-600',
-      description: '绑定YouTube账号，同步管理国际平台',
-      isSupported: true
+      description: 'YouTube 账号 OAuth 暂未开放，请使用 Cookies 同步',
+      isSupported: false
     },
     {
       platform: 'douyin',
@@ -173,12 +173,15 @@ export default function AccountsPage() {
         `width=${width},height=${height},left=${left},top=${top}`
       );
 
-      // 监听授权成功消息
-      window.addEventListener('message', (event) => {
-        if (event.data.type === 'auth_success' && event.data.platform === platform) {
+      // 监听授权成功消息（校验同源并在成功后立即解绑监听，避免泄漏）
+      const onAuthMessage = (event: MessageEvent) => {
+        if (event.origin !== window.location.origin) return;
+        if (event.data?.type === 'auth_success' && event.data?.platform === platform) {
+          window.removeEventListener('message', onAuthMessage);
           checkAccountStatus();
         }
-      });
+      };
+      window.addEventListener('message', onAuthMessage);
     } catch (error) {
       console.error('连接账号失败:', error);
       alert('连接失败，请重试');

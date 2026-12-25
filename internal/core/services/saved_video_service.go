@@ -1,6 +1,8 @@
 package services
 
 import (
+	"errors"
+
 	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
 	"gorm.io/gorm"
 )
@@ -97,15 +99,28 @@ func (s *SavedVideoService) GetByIDs(ids []uint) ([]model.SavedVideo, error) {
 	return videos, err
 }
 
+// ErrVideoRunning 表示视频正处于运行态，不允许删除
+var ErrVideoRunning = errors.New("video is currently running")
+
 // HardDeleteWithSteps 在单个事务中物理删除一个任务的全部数据库痕迹：
 // 任务步骤(tb_task_steps) 与 视频记录(tb_saved_videos)。
-// 二者要么一起删除成功，要么一起回滚，避免留下孤儿步骤行。
+// 事务内校验状态不在运行态（002/201/301），避免与调度器并发删除竞态。
 func (s *SavedVideoService) HardDeleteWithSteps(id uint, videoID string) error {
 	return s.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Unscoped().Where("video_id = ?", videoID).Delete(&model.TaskStep{}).Error; err != nil {
-			return err
+		res := tx.Unscoped().
+			Where("id = ? AND status NOT IN ?", id, []string{"001", "002", "200", "201", "300", "301"}).
+			Delete(&model.SavedVideo{})
+		if res.Error != nil {
+			return res.Error
 		}
-		if err := tx.Unscoped().Delete(&model.SavedVideo{}, id).Error; err != nil {
+		if res.RowsAffected == 0 {
+			var existing model.SavedVideo
+			if err := tx.Unscoped().Select("status").First(&existing, id).Error; err == nil {
+				return ErrVideoRunning
+			}
+			return gorm.ErrRecordNotFound
+		}
+		if err := tx.Unscoped().Where("video_id = ?", videoID).Delete(&model.TaskStep{}).Error; err != nil {
 			return err
 		}
 		return nil

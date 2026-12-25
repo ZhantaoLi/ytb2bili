@@ -63,6 +63,9 @@ jobs:
       - name: TypeScript typecheck
         run: npx tsc --noEmit
 
+      - name: Unit tests
+        run: node scripts/request-auth.test.mjs
+
       - name: ESLint
         run: npm run lint
 

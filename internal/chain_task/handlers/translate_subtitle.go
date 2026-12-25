@@ -44,32 +44,26 @@ func NewTranslateSubtitle(name string, app *core.AppServer, stateManager *manage
 	}
 }
 
-// getCurrentAPIKey 获取当前的DeepSeek API Key（实时从配置中读取）
+// getCurrentAPIKey 获取当前的DeepSeek API Key（实时从配置快照中读取）
 func (t *TranslateSubtitle) getCurrentAPIKey() (string, error) {
-	if t.App.Config.DeepSeekTransConfig == nil || !t.App.Config.DeepSeekTransConfig.Enabled {
+	cfg := t.App.Config.GetDeepSeekConfig()
+	if !cfg.Enabled {
 		return "", fmt.Errorf("DeepSeek 翻译服务未启用")
 	}
 
-	apiKey := t.App.Config.DeepSeekTransConfig.ApiKey
-	if apiKey == "" {
+	if strings.TrimSpace(cfg.ApiKey) == "" {
 		return "", fmt.Errorf("DeepSeek API Key 未配置")
 	}
 
-	return apiKey, nil
+	return cfg.ApiKey, nil
 }
 
 func (t *TranslateSubtitle) getTranslationProvider() (string, error) {
-	if cfg := t.App.Config.DeepLXConfig; cfg != nil && cfg.Enabled && strings.TrimSpace(cfg.Endpoint) != "" {
-		if strings.TrimSpace(cfg.Endpoint) == "" {
-			return "", fmt.Errorf("DeepLX endpoint 未配置")
-		}
+	if cfg := t.App.Config.GetDeepLXConfig(); cfg.Enabled && strings.TrimSpace(cfg.Endpoint) != "" {
 		return "deeplx", nil
 	}
 
-	if cfg := t.App.Config.OpenAICompatibleConfig; cfg != nil && cfg.Enabled && strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.APIKey) != "" && strings.TrimSpace(cfg.Model) != "" {
-		if strings.TrimSpace(cfg.BaseURL) == "" || strings.TrimSpace(cfg.APIKey) == "" || strings.TrimSpace(cfg.Model) == "" {
-			return "", fmt.Errorf("OpenAI 兼容翻译 API 未完整配置")
-		}
+	if cfg := t.App.Config.GetOpenAICompatibleConfig(); cfg.Enabled && strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.APIKey) != "" && strings.TrimSpace(cfg.Model) != "" {
 		return "openai_compatible", nil
 	}
 
@@ -177,6 +171,9 @@ func (t *TranslateSubtitle) Execute(context map[string]interface{}) bool {
 					t.App.Logger.Info("✨ 已应用字幕优化结果")
 				}
 			}
+		} else if optimizedPath != "" && optimizedPath != zhSRTPath {
+			// 未应用优化时清理多余的 zh_optimized.srt，防止重复上传两份中文字幕
+			_ = os.Remove(optimizedPath)
 		}
 	}
 
@@ -709,18 +706,20 @@ func (t *TranslateSubtitle) callOpenAICompatibleAPI(systemPrompt, userPrompt str
 	return response, nil
 }
 
-// callDeepSeekAPI 调用DeepSeek API（实时获取最新的API Key）
+// callDeepSeekAPI 调用DeepSeek API（实时获取最新的DeepSeek配置快照）
 func (t *TranslateSubtitle) callDeepSeekAPI(systemPrompt, userPrompt string) (string, error) {
-	// 实时从配置中获取最新的API Key
-	currentAPIKey, err := t.getCurrentAPIKey()
-	if err != nil {
-		return "", err
+	cfg := t.App.Config.GetDeepSeekConfig()
+	if !cfg.Enabled {
+		return "", fmt.Errorf("DeepSeek 翻译服务未启用")
+	}
+	if strings.TrimSpace(cfg.ApiKey) == "" {
+		return "", fmt.Errorf("DeepSeek API Key 未配置")
 	}
 
 	// 添加调试日志，显示当前使用的API Key（用于验证热更新是否生效）
-	t.App.Logger.Debugf("🔑 当前使用API Key: %s", maskAPIKey(currentAPIKey))
+	t.App.Logger.Debugf("🔑 当前使用API Key: %s", maskAPIKey(cfg.ApiKey))
 
-	client := NewDeepSeekClient(currentAPIKey)
+	client := NewDeepSeekClientWithConfig(cfg)
 	response, err := client.ChatCompletion(systemPrompt, userPrompt)
 	if err != nil {
 		return "", fmt.Errorf("调用DeepSeek API失败: %v", err)

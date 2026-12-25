@@ -207,8 +207,8 @@ func (t *DownloadVideo) Execute(context map[string]interface{}) bool {
 
 	// 3. 尝试下载（先用代理，失败后不用代理重试）
 	videoURL := t.getVideoURL()
-	useProxy := t.App.Config != nil && t.App.Config.ProxyConfig != nil &&
-		t.App.Config.ProxyConfig.UseProxy && t.App.Config.ProxyConfig.ProxyHost != ""
+	proxyCfg := t.App.Config.GetProxyConfig()
+	useProxy := proxyCfg.UseProxy && proxyCfg.ProxyHost != ""
 
 	// 第一次尝试：使用代理（如果配置了）
 	if useProxy {
@@ -323,6 +323,7 @@ func shouldReplaceDownloadFailure(currentStderr, candidateStderr []string) bool 
 func (t *DownloadVideo) buildDownloadCommand(ytdlpPath, videoURL string, useProxy bool, authAttempt ytDlpAuthAttempt) []string {
 	command := []string{
 		ytdlpPath,
+		"--newline",
 		"-P", t.StateManager.CurrentDir,
 		"-o", "%(id)s.%(ext)s",
 		"-f", defaultYtDlpFormat,
@@ -332,10 +333,10 @@ func (t *DownloadVideo) buildDownloadCommand(ytdlpPath, videoURL string, useProx
 	command = append(command, authAttempt.args...)
 	command = appendYtDlpRuntimeArgs(command, exec.LookPath)
 
-	if useProxy && t.App.Config != nil && t.App.Config.ProxyConfig != nil &&
-		t.App.Config.ProxyConfig.UseProxy && t.App.Config.ProxyConfig.ProxyHost != "" {
-		command = append(command, "--proxy", t.App.Config.ProxyConfig.ProxyHost)
-		t.App.Logger.Infof("📡 使用代理: %s", t.App.Config.ProxyConfig.ProxyHost)
+	proxyCfg := t.App.Config.GetProxyConfig()
+	if useProxy && proxyCfg.UseProxy && proxyCfg.ProxyHost != "" {
+		command = append(command, "--proxy", proxyCfg.ProxyHost)
+		t.App.Logger.Infof("📡 使用代理: %s", proxyCfg.ProxyHost)
 	} else if !useProxy {
 		t.App.Logger.Info("🌐 不使用代理")
 	}
@@ -463,20 +464,33 @@ func appendYtDlpRuntimeArgs(args []string, lookPath executableLookPath) []string
 	)
 }
 
-// logOutput 实时输出日志
+const maxRetainedOutputLines = 200
+
+// logOutput 实时输出日志（不累积 stdout 内存）
 func (t *DownloadVideo) logOutput(reader io.Reader, level string) {
-	_ = t.logAndCollectOutput(reader, level)
+	t.scanOutput(reader, level, false)
 }
 
 func (t *DownloadVideo) logAndCollectOutput(reader io.Reader, level string) []string {
+	return t.scanOutput(reader, level, true)
+}
+
+func (t *DownloadVideo) scanOutput(reader io.Reader, level string, collect bool) []string {
 	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	var lines []string
 	for scanner.Scan() {
 		line := scanner.Text()
 		if line == "" {
 			continue
 		}
-		lines = append(lines, line)
+		if collect {
+			if len(lines) >= maxRetainedOutputLines {
+				lines = append(lines[1:], line)
+			} else {
+				lines = append(lines, line)
+			}
+		}
 
 		// 解析进度信息
 		if strings.Contains(line, "[download]") {
@@ -497,6 +511,10 @@ func (t *DownloadVideo) logAndCollectOutput(reader io.Reader, level string) []st
 				t.App.Logger.Debugf("%s", line)
 			}
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.App.Logger.Warnf("⚠️ 读取 yt-dlp 输出异常（排空管道防死锁）: %v", err)
+		_, _ = io.Copy(io.Discard, reader)
 	}
 	return lines
 }
@@ -582,8 +600,8 @@ type VideoMetadataInfo struct {
 func (t *DownloadVideo) getVideoMetadata(ytdlpPath string) (*VideoMetadataInfo, error) {
 	videoURL := t.getVideoURL()
 	authAttempts := t.buildYtDlpAuthAttempts()
-	useProxy := t.App.Config != nil && t.App.Config.ProxyConfig != nil &&
-		t.App.Config.ProxyConfig.UseProxy && t.App.Config.ProxyConfig.ProxyHost != ""
+	proxyCfg := t.App.Config.GetProxyConfig()
+	useProxy := proxyCfg.UseProxy && proxyCfg.ProxyHost != ""
 
 	for i, authAttempt := range authAttempts {
 		output, err := t.runMetadataCommand(ytdlpPath, videoURL, useProxy, authAttempt)
@@ -631,10 +649,10 @@ func (t *DownloadVideo) runMetadataCommand(ytdlpPath, videoURL string, useProxy 
 	args = append(args, authAttempt.args...)
 	args = appendYtDlpRuntimeArgs(args, exec.LookPath)
 
-	if useProxy && t.App.Config != nil && t.App.Config.ProxyConfig != nil &&
-		t.App.Config.ProxyConfig.UseProxy && t.App.Config.ProxyConfig.ProxyHost != "" {
-		args = append(args, "--proxy", t.App.Config.ProxyConfig.ProxyHost)
-		t.App.Logger.Debugf("📡 使用代理获取元数据: %s", t.App.Config.ProxyConfig.ProxyHost)
+	proxyCfg := t.App.Config.GetProxyConfig()
+	if useProxy && proxyCfg.UseProxy && proxyCfg.ProxyHost != "" {
+		args = append(args, "--proxy", proxyCfg.ProxyHost)
+		t.App.Logger.Debugf("📡 使用代理获取元数据: %s", proxyCfg.ProxyHost)
 	}
 
 	args = append(args, "--", videoURL)

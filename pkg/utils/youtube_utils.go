@@ -55,21 +55,28 @@ func extractBiliVideoID(videoURL string) string {
 		return ""
 	}
 
-	// 提取路径中的视频 ID
-	pathSegments := strings.Split(parsedURL.Path, "/")
-	if len(pathSegments) > 2 {
-		videoID := strings.TrimSpace(pathSegments[2])
-		if videoID == "" || !safeVideoIDRegexp.MatchString(videoID) {
-			return ""
-		}
-		// 仅允许纯数字分页参数，避免路径穿越或特殊字符注入
-		if page := strings.TrimSpace(parsedURL.Query().Get("p")); page != "" && biliPagePattern.MatchString(page) {
-			videoID += "_p" + page
-		}
-		return videoID
+	// 提取路径中的视频 ID（兼容 /video/BV... 和短链 b23.tv/BV...）
+	trimmedPath := strings.Trim(parsedURL.Path, "/")
+	if trimmedPath == "" {
+		return ""
 	}
-
-	return ""
+	pathSegments := strings.Split(trimmedPath, "/")
+	var videoID string
+	if len(pathSegments) >= 2 && pathSegments[0] == "video" {
+		videoID = strings.TrimSpace(pathSegments[1])
+	} else if len(pathSegments) >= 1 && strings.EqualFold(parsedURL.Hostname(), "b23.tv") {
+		videoID = strings.TrimSpace(pathSegments[0])
+	} else if len(pathSegments) >= 2 {
+		videoID = strings.TrimSpace(pathSegments[1])
+	}
+	if videoID == "" || !safeVideoIDRegexp.MatchString(videoID) {
+		return ""
+	}
+	// 仅允许纯数字分页参数，避免路径穿越或特殊字符注入
+	if page := strings.TrimSpace(parsedURL.Query().Get("p")); page != "" && biliPagePattern.MatchString(page) {
+		videoID += "_p" + page
+	}
+	return videoID
 }
 
 // ExtractVideoID 从 YouTube URL 中提取视频 Id

@@ -127,25 +127,42 @@ func (d *YouTubeThumbnailDownloader) downloadSingleQuality(videoID string, quali
 			lastErr = err
 			continue
 		}
-		defer resp.Body.Close()
-		if resp.StatusCode == 200 {
-			if !strings.HasPrefix(resp.Header.Get("Content-Type"), "image") {
-				return DownloadResult{Success: false, ErrorMessage: "响应内容不是图片", Quality: string(quality)}
+		res, done := func() (DownloadResult, bool) {
+			defer resp.Body.Close()
+			if resp.StatusCode == 200 {
+				if !strings.HasPrefix(resp.Header.Get("Content-Type"), "image") {
+					return DownloadResult{Success: false, ErrorMessage: "响应内容不是图片", Quality: string(quality)}, true
+				}
+				tmpPath := filePath + ".tmp"
+				f, err := os.Create(tmpPath)
+				if err != nil {
+					return DownloadResult{Success: false, ErrorMessage: err.Error(), Quality: string(quality)}, true
+				}
+				sz, copyErr := io.Copy(f, resp.Body)
+				closeErr := f.Close()
+				if copyErr != nil {
+					_ = os.Remove(tmpPath)
+					lastErr = copyErr
+					return DownloadResult{}, false
+				}
+				if closeErr != nil {
+					_ = os.Remove(tmpPath)
+					lastErr = closeErr
+					return DownloadResult{}, false
+				}
+				if err := os.Rename(tmpPath, filePath); err != nil {
+					_ = os.Remove(tmpPath)
+					return DownloadResult{Success: false, ErrorMessage: err.Error(), Quality: string(quality)}, true
+				}
+				return DownloadResult{Success: true, FilePath: filePath, Quality: string(quality), FileSize: sz}, true
+			} else if resp.StatusCode == 404 {
+				return DownloadResult{Success: false, ErrorMessage: "图片不存在 (404)", Quality: string(quality)}, true
 			}
-			f, err := os.Create(filePath)
-			if err != nil {
-				return DownloadResult{Success: false, ErrorMessage: err.Error(), Quality: string(quality)}
-			}
-			defer f.Close()
-			sz, err := io.Copy(f, resp.Body)
-			if err != nil {
-				return DownloadResult{Success: false, ErrorMessage: err.Error(), Quality: string(quality)}
-			}
-			return DownloadResult{Success: true, FilePath: filePath, Quality: string(quality), FileSize: sz}
-		} else if resp.StatusCode == 404 {
-			return DownloadResult{Success: false, ErrorMessage: "图片不存在 (404)", Quality: string(quality)}
-		} else {
 			lastErr = errors.New(resp.Status)
+			return DownloadResult{}, false
+		}()
+		if done {
+			return res
 		}
 	}
 	return DownloadResult{Success: false, ErrorMessage: fmt.Sprintf("下载失败: %v", lastErr), Quality: string(quality)}

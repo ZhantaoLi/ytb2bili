@@ -2,6 +2,8 @@ package handler
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/difyz9/bilibili-go-sdk/bilibili"
@@ -559,8 +561,84 @@ func (h *AccountsHandler) UnbindAccount(c *gin.Context) {
 		return
 	}
 
+	if binding.Platform == model.PlatformBilibili {
+		h.syncDefaultBilibiliStoreForUser(binding.UserID)
+	}
+
 	h.logger.Infof("成功解绑账号: id=%s, platform=%s", id, binding.Platform)
 	Success(c, nil)
+}
+
+func (h *AccountsHandler) buildLoginInfoFromBinding(binding *model.AccountBinding) (*bilibili.LoginInfo, error) {
+	if binding == nil {
+		return nil, fmt.Errorf("binding is nil")
+	}
+	accessToken, refreshToken, err := h.accountService.GetDecryptedTokens(binding)
+	if err != nil {
+		return nil, err
+	}
+	cookiesStr, err := h.accountService.GetDecryptedCookies(binding)
+	if err != nil {
+		return nil, err
+	}
+	mid, _ := strconv.ParseInt(strings.TrimSpace(binding.PlatformUID), 10, 64)
+	cookies := make([]interface{}, 0)
+	for _, part := range strings.Split(cookiesStr, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		kv := strings.SplitN(part, "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		cookies = append(cookies, map[string]interface{}{
+			"name":  strings.TrimSpace(kv[0]),
+			"value": strings.TrimSpace(kv[1]),
+		})
+	}
+	var expiresIn int
+	if binding.ExpiresAt != nil {
+		if secs := int(time.Until(*binding.ExpiresAt).Seconds()); secs > 0 {
+			expiresIn = secs
+		}
+	}
+	return &bilibili.LoginInfo{
+		TokenInfo: bilibili.TokenInfo{
+			Mid:          mid,
+			AccessToken:  accessToken,
+			RefreshToken: refreshToken,
+			ExpiresIn:    expiresIn,
+			Uname:        binding.Username,
+			Face:         binding.Avatar,
+		},
+		CookieInfo: map[string]interface{}{
+			"cookies": cookies,
+		},
+	}, nil
+}
+
+func (h *AccountsHandler) syncDefaultBilibiliStoreForUser(userID string) {
+	var nextBinding *model.AccountBinding
+	if primary, err := h.accountService.GetPrimaryBinding(userID, model.PlatformBilibili); err == nil && primary != nil {
+		nextBinding = primary
+	} else if latest, err := h.accountService.GetLatestBinding(model.PlatformBilibili); err == nil && latest != nil {
+		nextBinding = latest
+	}
+	if nextBinding == nil {
+		if err := storage.GetDefaultStore().Delete(); err != nil {
+			h.logger.Warnf("清除本地B站登录存储失败: %v", err)
+		}
+		return
+	}
+	loginInfo, err := h.buildLoginInfoFromBinding(nextBinding)
+	if err != nil {
+		h.logger.Warnf("解密待同步的B站绑定失败: %v", err)
+		return
+	}
+	if err := storage.GetDefaultStore().Save(loginInfo); err != nil {
+		h.logger.Warnf("同步B站登录存储失败: %v", err)
+	}
 }
 
 // SetPrimaryAccountRequest 设置主账号请求
@@ -593,6 +671,10 @@ func (h *AccountsHandler) SetPrimaryAccount(c *gin.Context) {
 		h.logger.Errorf("设置主账号失败: %v", err)
 		InternalServerError(c, "设置主账号失败")
 		return
+	}
+
+	if model.Platform(req.Platform) == model.PlatformBilibili {
+		h.syncDefaultBilibiliStoreForUser(req.UserID)
 	}
 
 	h.logger.Infof("成功设置主账号: user_id=%s, platform=%s, platform_uid=%s", req.UserID, req.Platform, req.PlatformUID)

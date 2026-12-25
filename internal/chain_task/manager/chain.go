@@ -52,13 +52,11 @@ func (c *TaskChain) Run(stopOnFailure bool) map[string]interface{} {
 			success = task.Execute(c.Context)
 		}()
 
-		if success {
-
-		} else if message == "" { // 非异常导致的失败
-			// 更新任务状态为失败
-
-			if _, exists := c.Context["error"]; !exists {
-				c.Context["error"] = fmt.Sprintf("task %s failed", taskName)
+		if !success {
+			if message == "" {
+				if _, exists := c.Context["error"]; !exists {
+					c.Context["error"] = fmt.Sprintf("task %s failed", taskName)
+				}
 			}
 			log.Printf("任务 %s 执行失败，终止链", taskName)
 			if stopOnFailure {

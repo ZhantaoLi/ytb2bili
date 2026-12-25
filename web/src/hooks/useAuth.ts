@@ -55,31 +55,57 @@ export function useAuth() {
     return null;
   }, []);
 
-  // 初始化：检查登录状态
+  // 初始化：校验管理员 token 并加载 Bilibili 登录状态
   useEffect(() => {
+    let active = true;
     const initialize = async () => {
-      // 检查管理员登录
       const adminUser = checkAdminAuth();
-      
+
       if (adminUser) {
-        // 如果管理员已登录，同时检查是否有 Bilibili 账号
+        try {
+          const validateRes = await apiFetch('/auth/admin/validate');
+          if (!validateRes.ok) {
+            localStorage.removeItem('admin_token');
+            localStorage.removeItem('admin_user');
+            if (active) {
+              setUser(null);
+              setLoading(false);
+            }
+            return;
+          }
+        } catch (error) {
+          console.error('校验管理员登录状态失败:', error);
+        }
+
         const bilibiliUser = await checkBilibiliAuthStatus();
-        
-        // 合并用户信息，确保 mid 字段始终存在
-        setUser({
-          id: adminUser.id,
-          name: adminUser.name || adminUser.username || 'Admin',
-          mid: bilibiliUser?.mid || adminUser.id, // 如果没有 Bilibili 账号，使用 id 作为 mid
-          avatar: bilibiliUser?.avatar || adminUser.avatar,
-          username: adminUser.username,
-          email: adminUser.email,
-        });
+        if (active) {
+          setUser({
+            id: adminUser.id,
+            name: adminUser.name || adminUser.username || 'Admin',
+            mid: bilibiliUser?.mid || adminUser.id,
+            avatar: bilibiliUser?.avatar || adminUser.avatar,
+            username: adminUser.username,
+            email: adminUser.email,
+          });
+        }
       }
-      
-      setLoading(false);
+
+      if (active) {
+        setLoading(false);
+      }
     };
 
+    const onUnauthorized = () => {
+      setUser(null);
+    };
+    window.addEventListener('auth:unauthorized', onUnauthorized);
+
     initialize();
+
+    return () => {
+      active = false;
+      window.removeEventListener('auth:unauthorized', onUnauthorized);
+    };
   }, [checkAdminAuth, checkBilibiliAuthStatus]);
 
   const handleLoginSuccess = (userData: UserInfo) => {
@@ -104,17 +130,14 @@ export function useAuth() {
 
   const handleLogout = async () => {
     try {
-      // 退出 Bilibili（如果已连接）
-      if (user?.mid) {
-        await apiFetch('/auth/logout', { method: 'POST' });
-      }
-      
-      // 清除管理员登录状态
+      // 仅退出管理员会话，避免误删服务端 Bilibili 登录存储影响后台上传
+      await apiFetch('/auth/admin/logout', { method: 'POST' });
+    } catch (error) {
+      console.error('登出失败:', error);
+    } finally {
       localStorage.removeItem('admin_token');
       localStorage.removeItem('admin_user');
       setUser(null);
-    } catch (error) {
-      console.error('登出失败:', error);
     }
   };
 

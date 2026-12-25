@@ -2,10 +2,12 @@ package types
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 
 	"github.com/BurntSushi/toml"
 )
@@ -61,14 +63,14 @@ type BilibiliConfig struct {
 }
 
 type TencentCosConfig struct {
-	Enabled      bool // 是否启用腾讯云 COS 存储
-	CosBucketURL string
-	CosSecretId  string
-	CosSecretKey string
-	CosRegion    string
-	CosBucket    string
-	SubAppId     string
-	CosUrL       string
+	Enabled      bool   `toml:"enabled"` // 是否启用腾讯云 COS 存储
+	CosBucketURL string `toml:"cos_bucket_url"`
+	CosSecretId  string `toml:"cos_secret_id"`
+	CosSecretKey string `toml:"cos_secret_key"`
+	CosRegion    string `toml:"cos_region"`
+	CosBucket    string `toml:"cos_bucket"`
+	SubAppId     string `toml:"sub_app_id"`
+	CosUrL       string `toml:"cos_url"`
 }
 
 // Database 数据库配置
@@ -510,8 +512,102 @@ func saveConfigLocked(config *AppConfig) error {
 	}
 
 	if err := os.Rename(tmpPath, config.Path); err != nil {
+		// Single-file Docker bind mounts return EXDEV/EBUSY on rename; fall back to in-place truncate+sync.
+		if errors.Is(err, syscall.EXDEV) || errors.Is(err, syscall.EBUSY) {
+			f, openErr := os.OpenFile(config.Path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+			if openErr != nil {
+				return fmt.Errorf("rename failed (%w) and fallback open failed: %v", err, openErr)
+			}
+			if _, writeErr := f.Write(buf.Bytes()); writeErr != nil {
+				_ = f.Close()
+				return writeErr
+			}
+			if syncErr := f.Sync(); syncErr != nil {
+				_ = f.Close()
+				return syncErr
+			}
+			return f.Close()
+		}
 		return err
 	}
 	cleanupTmp = false
 	return nil
+}
+
+// GetProxyConfig 返回代理配置的线程安全值拷贝。
+func (c *AppConfig) GetProxyConfig() ProxyConfig {
+	if c == nil {
+		return ProxyConfig{}
+	}
+	c.RLock()
+	defer c.RUnlock()
+	if c.ProxyConfig == nil {
+		return ProxyConfig{}
+	}
+	return *c.ProxyConfig
+}
+
+// GetDeepSeekConfig 返回 DeepSeek 配置的线程安全值拷贝。
+func (c *AppConfig) GetDeepSeekConfig() DeepSeekTransConfig {
+	if c == nil {
+		return DeepSeekTransConfig{}
+	}
+	c.RLock()
+	defer c.RUnlock()
+	if c.DeepSeekTransConfig == nil {
+		return DeepSeekTransConfig{}
+	}
+	return *c.DeepSeekTransConfig
+}
+
+// GetOpenAICompatibleConfig 返回 OpenAI 兼容配置的线程安全值拷贝。
+func (c *AppConfig) GetOpenAICompatibleConfig() OpenAICompatibleConfig {
+	if c == nil {
+		return OpenAICompatibleConfig{}
+	}
+	c.RLock()
+	defer c.RUnlock()
+	if c.OpenAICompatibleConfig == nil {
+		return OpenAICompatibleConfig{}
+	}
+	return *c.OpenAICompatibleConfig
+}
+
+// GetDeepLXConfig 返回 DeepLX 配置的线程安全值拷贝。
+func (c *AppConfig) GetDeepLXConfig() DeepLXConfig {
+	if c == nil {
+		return DeepLXConfig{}
+	}
+	c.RLock()
+	defer c.RUnlock()
+	if c.DeepLXConfig == nil {
+		return DeepLXConfig{}
+	}
+	return *c.DeepLXConfig
+}
+
+// GetGeminiConfig 返回 Gemini 配置的线程安全值拷贝。
+func (c *AppConfig) GetGeminiConfig() GeminiConfig {
+	if c == nil {
+		return GeminiConfig{}
+	}
+	c.RLock()
+	defer c.RUnlock()
+	if c.GeminiConfig == nil {
+		return GeminiConfig{}
+	}
+	return *c.GeminiConfig
+}
+
+// GetBilibiliConfig 返回 Bilibili 配置的线程安全值拷贝。
+func (c *AppConfig) GetBilibiliConfig() BilibiliConfig {
+	if c == nil {
+		return BilibiliConfig{}
+	}
+	c.RLock()
+	defer c.RUnlock()
+	if c.BilibiliConfig == nil {
+		return BilibiliConfig{}
+	}
+	return *c.BilibiliConfig
 }

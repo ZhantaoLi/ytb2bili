@@ -40,18 +40,18 @@ func NewGenerateMetadata(name string, app *core.AppServer, stateManager *manager
 	}
 }
 
-// getCurrentDeepSeekClient 获取当前的DeepSeek客户端（使用最新配置）
+// getCurrentDeepSeekClient 获取当前的DeepSeek客户端（使用最新配置快照）
 func (g *GenerateMetadata) getCurrentDeepSeekClient() (*DeepSeekClient, error) {
-	if g.App.Config.DeepSeekTransConfig == nil || !g.App.Config.DeepSeekTransConfig.Enabled {
+	cfg := g.App.Config.GetDeepSeekConfig()
+	if !cfg.Enabled {
 		return nil, fmt.Errorf("DeepSeek 翻译服务未启用")
 	}
 
-	apiKey := g.App.Config.DeepSeekTransConfig.ApiKey
-	if apiKey == "" {
+	if strings.TrimSpace(cfg.ApiKey) == "" {
 		return nil, fmt.Errorf("DeepSeek API Key 未配置")
 	}
 
-	return NewDeepSeekClient(apiKey), nil
+	return NewDeepSeekClientWithConfig(cfg), nil
 }
 
 type VideoMetadata struct {
@@ -85,12 +85,13 @@ func (g *GenerateMetadata) Execute(context map[string]interface{}) bool {
 
 	// 0. 检查是否使用 Gemini
 	useGemini := false
-	if g.App.Config.GeminiConfig != nil && g.App.Config.GeminiConfig.Enabled && g.App.Config.GeminiConfig.UseForMetadata {
+	geminiCfg := g.App.Config.GetGeminiConfig()
+	if geminiCfg.Enabled && geminiCfg.UseForMetadata {
 		useGemini = true
 		g.App.Logger.Info("🤖 使用 Gemini 多模态服务生成元数据")
 
 		// 如果配置了视频分析，尝试使用视频文件
-		if g.App.Config.GeminiConfig.AnalyzeVideo {
+		if geminiCfg.AnalyzeVideo {
 			if success := g.executeWithGeminiVideo(context); success {
 				return true
 			}
@@ -106,11 +107,11 @@ func (g *GenerateMetadata) Execute(context map[string]interface{}) bool {
 	}
 
 	// 只有显式启用 DeepSeek 时才调用云端元数据生成；默认免费流程直接兜底。
-	if !useGemini && g.App.Config.OpenAICompatibleConfig != nil && g.App.Config.OpenAICompatibleConfig.Enabled {
+	if !useGemini && g.App.Config.GetOpenAICompatibleConfig().Enabled {
 		return g.executeWithOpenAICompatible(context)
 	}
 
-	if !useGemini && g.App.Config.DeepSeekTransConfig != nil && g.App.Config.DeepSeekTransConfig.Enabled {
+	if !useGemini && g.App.Config.GetDeepSeekConfig().Enabled {
 		return g.executeWithDeepSeek(context)
 	}
 
@@ -378,10 +379,10 @@ func (g *GenerateMetadata) executeWithDeepSeek(context map[string]interface{}) b
 
 	g.App.Logger.Infof("📝 提取到字幕文本，总长度: %d 字符", len(subtitleText))
 
-	// 4. 截取前1000字符用于生成标题和描述（避免token过多）
+	// 4. 按 rune 截取前1000字符用于生成标题和描述（避免切坏 UTF-8 中文）
 	maxLength := 1000
-	if len(subtitleText) > maxLength {
-		subtitleText = subtitleText[:maxLength] + "..."
+	if runes := []rune(subtitleText); len(runes) > maxLength {
+		subtitleText = string(runes[:maxLength]) + "..."
 	}
 
 	// 5. 调用 DeepSeek API 生成标题和描述
@@ -710,10 +711,10 @@ func (g *GenerateMetadata) executeWithGeminiText(taskContext map[string]interfac
 
 	g.App.Logger.Infof("📝 提取到字幕文本，总长度: %d 字符", len(subtitleText))
 
-	// 4. 截取文本（避免token过多）
+	// 4. 按 rune 截取文本（避免 token 过多及切坏 UTF-8 中文）
 	maxLength := 2000
-	if len(subtitleText) > maxLength {
-		subtitleText = subtitleText[:maxLength] + "..."
+	if runes := []rune(subtitleText); len(runes) > maxLength {
+		subtitleText = string(runes[:maxLength]) + "..."
 	}
 
 	// 5. 创建 Gemini 客户端

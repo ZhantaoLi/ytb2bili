@@ -136,8 +136,13 @@ export default function HomePage() {
       });
 
       xhr.addEventListener('load', () => {
+        let parsed: { message?: string } | null = null;
+        try {
+          parsed = JSON.parse(xhr.responseText);
+        } catch {
+          parsed = null;
+        }
         if (xhr.status === 200) {
-          const result = JSON.parse(xhr.responseText);
           setUploadMessageType('success');
           setUploadMessage(`视频上传成功！文件名: ${selectedFile.name}`);
           setSelectedFile(null);
@@ -146,9 +151,8 @@ export default function HomePage() {
             fileInputRef.current.value = '';
           }
         } else {
-          const error = JSON.parse(xhr.responseText);
           setUploadMessageType('error');
-          setUploadMessage(error.message || '上传失败，请重试');
+          setUploadMessage(parsed?.message || `上传失败 (HTTP ${xhr.status})，请重试`);
         }
         setIsUploading(false);
       });
@@ -160,6 +164,11 @@ export default function HomePage() {
       });
 
       xhr.open('POST', `${apiBaseUrl}/upload/video`);
+      xhr.withCredentials = true;
+      const token = localStorage.getItem('admin_token');
+      if (token) {
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      }
       xhr.send(formData);
     } catch (error) {
       console.error('上传失败:', error);

@@ -355,6 +355,27 @@ func (h *ChainTaskHandler) RunSingleTaskStep(videoID, stepName string) error {
 		return err
 	}
 
+	// 若单步执行的是上传步骤，先原子抢占视频状态（201/301），防止与 UploadScheduler 并发双传
+	isVideoUploadStep := stepName == "上传到Bilibili"
+	isSubtitleUploadStep := stepName == "上传字幕到Bilibili"
+	if isVideoUploadStep {
+		claimed, claimErr := h.SavedVideoService.UpdateStatusIfCurrent(savedVideo.ID, savedVideo.Status, "201")
+		if claimErr != nil {
+			return fmt.Errorf("抢占视频上传状态失败: %w", claimErr)
+		}
+		if !claimed {
+			return fmt.Errorf("视频 %s 状态已变更（当前 %s），跳过重复上传", videoID, savedVideo.Status)
+		}
+	} else if isSubtitleUploadStep {
+		claimed, claimErr := h.SavedVideoService.UpdateStatusIfCurrent(savedVideo.ID, savedVideo.Status, "301")
+		if claimErr != nil {
+			return fmt.Errorf("抢占字幕上传状态失败: %w", claimErr)
+		}
+		if !claimed {
+			return fmt.Errorf("视频 %s 状态已变更（当前 %s），跳过重复上传字幕", videoID, savedVideo.Status)
+		}
+	}
+
 	// 重置步骤状态
 	if err := h.TaskStepService.ResetTaskStep(videoID, stepName); err != nil {
 		h.App.Logger.Errorf("重置任务步骤失败: %v", err)
@@ -397,6 +418,11 @@ func (h *ChainTaskHandler) RunSingleTaskStep(videoID, stepName string) error {
 		if err := h.TaskStepService.UpdateTaskStepStatus(videoID, stepName, "completed"); err != nil {
 			h.App.Logger.Errorf("更新任务步骤状态失败: %v", err)
 		}
+		if isVideoUploadStep {
+			_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "300")
+		} else if isSubtitleUploadStep {
+			_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "400")
+		}
 		if err := h.TaskStepService.UpdateTaskStepResult(videoID, stepName, result); err != nil {
 			h.App.Logger.Errorf("更新任务步骤结果失败: %v", err)
 		}
@@ -407,6 +433,11 @@ func (h *ChainTaskHandler) RunSingleTaskStep(videoID, stepName string) error {
 	} else {
 		if err := h.TaskStepService.UpdateTaskStepStatus(videoID, stepName, "failed", errorMsg); err != nil {
 			h.App.Logger.Errorf("更新任务步骤状态失败: %v", err)
+		}
+		if isVideoUploadStep {
+			_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "299")
+		} else if isSubtitleUploadStep {
+			_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "399")
 		}
 		h.App.Logger.Errorf("任务步骤 %s 执行失败: %s", stepName, errorMsg)
 		return fmt.Errorf("任务执行失败: %s", errorMsg)

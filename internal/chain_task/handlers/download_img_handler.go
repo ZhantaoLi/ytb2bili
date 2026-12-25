@@ -45,8 +45,11 @@ func (t *DownloadImgHandler) Execute(context map[string]interface{}) bool {
 		CreateDirs:       true,
 		Overwrite:        false,
 	}
-	if t.App != nil && t.App.Config != nil && t.App.Config.ProxyConfig != nil && t.App.Config.ProxyConfig.UseProxy {
-		opt.ProxyURL = strings.TrimSpace(t.App.Config.ProxyConfig.ProxyHost)
+	if t.App != nil && t.App.Config != nil {
+		proxyCfg := t.App.Config.GetProxyConfig()
+		if proxyCfg.UseProxy {
+			opt.ProxyURL = strings.TrimSpace(proxyCfg.ProxyHost)
+		}
 	}
 
 	//utils.QualityMax,
