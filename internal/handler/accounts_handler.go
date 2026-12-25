@@ -597,9 +597,9 @@ func (h *AccountsHandler) buildLoginInfoFromBinding(binding *model.AccountBindin
 			"value": strings.TrimSpace(kv[1]),
 		})
 	}
-	var expiresIn int64
+	var expiresIn int
 	if binding.ExpiresAt != nil {
-		if secs := int64(time.Until(*binding.ExpiresAt).Seconds()); secs > 0 {
+		if secs := int(time.Until(*binding.ExpiresAt).Seconds()); secs > 0 {
 			expiresIn = secs
 		}
 	}
