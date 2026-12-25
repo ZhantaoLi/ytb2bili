@@ -26,10 +26,24 @@ func (h *ConfigHandler) RegisterRoutes(server *core.AppServer) {
 	{
 		config.GET("/deepseek", h.getDeepSeekConfig)
 		config.PUT("/deepseek", h.updateDeepSeekConfig)
+		config.GET("/openai", h.getOpenAIConfig)
+		config.PUT("/openai", h.updateOpenAIConfig)
+		config.GET("/deeplx", h.getDeepLXConfig)
+		config.PUT("/deeplx", h.updateDeepLXConfig)
+		config.GET("/gemini", h.getGeminiConfig)
+		config.PUT("/gemini", h.updateGeminiConfig)
+		config.GET("/whisper", h.getWhisperConfig)
+		config.PUT("/whisper", h.updateWhisperConfig)
+		config.GET("/bilibili", h.getBilibiliConfig)
+		config.PUT("/bilibili", h.updateBilibiliConfig)
 		config.GET("/proxy", h.getProxyConfig)
 		config.PUT("/proxy", h.updateProxyConfig)
+		config.POST("/proxy/test", h.testProxyConfig)
 		config.GET("/auto-upload", h.getAutoUploadConfig)
 		config.PUT("/auto-upload", h.updateAutoUploadConfig)
+		config.GET("/youtube-cookies", h.getYouTubeCookiesStatus)
+		config.PUT("/youtube-cookies", h.updateYouTubeCookies)
+		config.DELETE("/youtube-cookies", h.deleteYouTubeCookies)
 	}
 }
 
@@ -295,6 +309,16 @@ func (h *ConfigHandler) updateProxyConfig(c *gin.Context) {
 			"message": "Invalid request body: " + err.Error(),
 		})
 		return
+	}
+
+	if req.ProxyHost != nil {
+		if err := validateProxyURL(*req.ProxyHost); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"code":    400,
+				"message": err.Error(),
+			})
+			return
+		}
 	}
 
 	h.App.Config.Lock()

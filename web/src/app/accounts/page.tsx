@@ -237,12 +237,12 @@ export default function AccountsPage() {
           </h3>
           <div className="min-h-[200px]">
             {isChecking ? (
-              <div className="text-center py-12 bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-lg border border-transparent dark:border-white/[0.05] shadow-sm">
+              <div className="text-center py-12 bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-lg border border-transparent dark:border-zinc-800/80 shadow-sm">
                 <div className="inline-block h-8 w-8 animate-spin rounded-full border-4 border-solid border-current border-r-transparent text-gray-400 mb-2" />
                 <p className="text-gray-600 dark:text-gray-400 text-sm">加载中...</p>
               </div>
             ) : accounts.filter(a => a.connected).length === 0 ? (
-              <div className="text-center py-12 bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-lg border border-dashed border-gray-200 dark:border-white/[0.05] shadow-sm">
+              <div className="text-center py-12 bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-lg border border-dashed border-gray-200 dark:border-zinc-800/80 shadow-sm">
                 <Link2 className="h-12 w-12 text-gray-300 mx-auto mb-3" />
                 <p className="text-gray-600 dark:text-gray-400 mb-1">暂无绑定账号</p>
                 <p className="text-xs text-gray-400">请在下方选择平台进行绑定</p>
@@ -250,7 +250,7 @@ export default function AccountsPage() {
             ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 md:p-6">
               {accounts.filter(a => a.connected).map((account) => (
-                <div key={account.platform} className="group relative bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-white/[0.05] hover:border-blue-300 dark:hover:border-blue-500/50 shadow-sm hover:shadow-lg transition-all duration-300 flex flex-col overflow-hidden">
+                <div key={account.platform} className="group relative bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-zinc-800/80 hover:border-blue-300 dark:hover:border-blue-500/50 shadow-sm hover:shadow-lg transition-all duration-300 flex flex-col overflow-hidden">
                   {/* 背景装饰 */}
                   <div className={`absolute -top-10 -right-10 w-32 h-32 rounded-full ${account.color} opacity-5 blur-3xl group-hover:opacity-10 transition-opacity pointer-events-none`}></div>
                   
@@ -287,7 +287,7 @@ export default function AccountsPage() {
                       <div className="relative group/avatar">
                         <div className="absolute -inset-0.5 bg-gradient-to-br from-blue-100 to-purple-100 rounded-full opacity-70 group-hover/avatar:opacity-100 transition duration-500 blur-sm"></div>
                         {account.avatar ? (
-                          <div className="relative p-1 bg-white dark:bg-gray-800 rounded-full">
+                          <div className="relative p-1 bg-white dark:bg-zinc-900 rounded-full">
                              <Image
                                src={account.avatar}
                                alt={account.username || `${account.name} 头像`}
@@ -307,20 +307,20 @@ export default function AccountsPage() {
                              </div>
                           </div>
                         ) : (
-                          <div className="relative p-1 bg-white dark:bg-gray-800 rounded-full">
+                          <div className="relative p-1 bg-white dark:bg-zinc-900 rounded-full">
                             <div className={`w-16 h-16 ${account.color} rounded-full flex items-center justify-center text-2xl text-white shadow-inner`}>
                                {account.icon}
                             </div>
                           </div>
                         )}
-                        <div className="absolute bottom-0 right-0 bg-white dark:bg-gray-800 rounded-full p-1 shadow-md border border-gray-50 dark:border-gray-700">
+                        <div className="absolute bottom-0 right-0 bg-white dark:bg-zinc-900 rounded-full p-1 shadow-md border border-gray-50 dark:border-zinc-800">
                           <CheckCircle className="h-4 w-4 text-green-500" />
                         </div>
                       </div>
                       
                       <div className="text-center w-full px-2">
                         <h4 className="font-bold text-gray-900 dark:text-white truncate text-base md:text-lg" title={account.username}>{account.username}</h4>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 font-medium bg-gray-50 dark:bg-gray-900 inline-block px-2 py-0.5 rounded-full border border-gray-100 dark:border-gray-700">
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 font-medium bg-zinc-100 dark:bg-zinc-950 inline-block px-2 py-0.5 rounded-full border border-gray-100 dark:border-zinc-800">
                           绑定于 {account.connectedAt ? new Date(account.connectedAt).toLocaleDateString('zh-CN') : '刚刚'}
                         </p>
                       </div>
@@ -328,7 +328,7 @@ export default function AccountsPage() {
                   </div>
 
                   {/* 底部操作栏 */}
-                  <div className="bg-gray-50/80 dark:bg-gray-900/80 backdrop-blur-sm border-t border-gray-100 dark:border-gray-700 px-5 py-3 flex items-center justify-between mt-auto">
+                  <div className="bg-gray-50/80 dark:bg-zinc-900/80 backdrop-blur-sm border-t border-gray-100 dark:border-zinc-800 px-5 py-3 flex items-center justify-between mt-auto">
                     <div className="flex flex-col">
                        <span className="text-[10px] uppercase text-gray-400 font-bold tracking-wider">Status</span>
                        <span className="text-xs font-bold text-green-600 flex items-center gap-1">
@@ -338,7 +338,7 @@ export default function AccountsPage() {
                     
                     <button 
                       onClick={() => handleDisconnect(account)} 
-                      className="group/btn relative overflow-hidden bg-white dark:bg-gray-800 hover:bg-red-50 dark:hover:bg-red-900/30 text-gray-500 dark:text-gray-400 hover:text-red-600 dark:hover:text-red-400 border border-gray-200 dark:border-gray-700 hover:border-red-200 dark:hover:border-red-800/50 px-3 py-1.5 rounded-lg transition-all duration-300 flex items-center gap-1.5 shadow-sm hover:shadow"
+                      className="group/btn relative overflow-hidden bg-white dark:bg-zinc-900 hover:bg-red-50 dark:hover:bg-red-900/30 text-gray-500 dark:text-gray-400 hover:text-red-600 dark:hover:text-red-400 border border-gray-200 dark:border-zinc-800 hover:border-red-200 dark:hover:border-red-800/50 px-3 py-1.5 rounded-lg transition-all duration-300 flex items-center gap-1.5 shadow-sm hover:shadow"
                       title="解绑账号"
                     >
                        <Unlink className="w-3.5 h-3.5 transition-transform group-hover/btn:rotate-45" />
@@ -365,7 +365,7 @@ export default function AccountsPage() {
               return (
                 <div
                   key={account.platform}
-                  className={`relative group bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-white/[0.05] p-6 transition-all duration-300 ${
+                  className={`relative group bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-zinc-800/80 p-6 transition-all duration-300 ${
                     !account.isSupported 
                       ? 'opacity-70 grayscale-[0.5] hover:opacity-100 hover:grayscale-0' 
                       : 'hover:border-blue-400 hover:shadow-lg hover:-translate-y-1'
@@ -381,7 +381,7 @@ export default function AccountsPage() {
                       <div className="flex items-center justify-center gap-2 mb-2">
                         <h3 className="font-bold text-base md:text-lg text-gray-900 dark:text-white">{account.name}</h3>
                         {!account.isSupported && (
-                          <span className="text-[10px] bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 px-2 py-0.5 rounded-full border border-gray-200 dark:border-gray-600">
+                          <span className="text-[10px] bg-gray-100 dark:bg-zinc-800 text-gray-500 dark:text-gray-400 px-2 py-0.5 rounded-full border border-gray-200 dark:border-zinc-700">
                             开发中
                           </span>
                         )}
@@ -400,7 +400,7 @@ export default function AccountsPage() {
                           isBound
                             ? 'bg-green-50 dark:bg-green-900/30 text-green-600 dark:text-green-400 border border-green-200 dark:border-green-700 hover:bg-green-50 dark:hover:bg-green-900/40 cursor-default'
                             : !account.isSupported
-                            ? 'bg-gray-100 text-gray-400 border border-gray-200 dark:border-gray-700 cursor-not-allowed'
+                            ? 'bg-gray-100 text-gray-400 border border-gray-200 dark:border-zinc-800 cursor-not-allowed'
                             : `bg-gradient-to-r ${account.bgColor} text-white hover:opacity-90 shadow-md hover:shadow-lg`
                         }`}
                       >
@@ -428,7 +428,7 @@ export default function AccountsPage() {
 
         {/* 帮助与提示 - 双栏布局 */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:p-6">
-          <div className="bg-gradient-to-br from-blue-50 dark:from-white/[0.03] to-indigo-50 dark:to-white/[0.01] rounded-xl p-6 border border-blue-100 dark:border-white/[0.05] shadow-sm dark:shadow-none backdrop-blur-md">
+          <div className="bg-gradient-to-br from-blue-50 dark:from-white/[0.03] to-indigo-50 dark:to-white/[0.01] rounded-xl p-6 border border-blue-100 dark:border-zinc-800/80 shadow-sm dark:shadow-none backdrop-blur-md">
             <h4 className="font-semibold text-blue-900 dark:text-gray-200 flex items-center gap-2 mb-4">
               <Info className="h-5 w-5 text-blue-600 dark:text-blue-400" />
               快速指南
@@ -449,7 +449,7 @@ export default function AccountsPage() {
             </ul>
           </div>
 
-          <div className="bg-gradient-to-br from-amber-50 dark:from-amber-500/[0.08] to-orange-50 dark:to-orange-500/[0.03] rounded-xl p-6 border border-amber-100 dark:border-white/[0.05] shadow-sm dark:shadow-none backdrop-blur-md">
+          <div className="bg-gradient-to-br from-amber-50 dark:from-amber-500/[0.08] to-orange-50 dark:to-orange-500/[0.03] rounded-xl p-6 border border-amber-100 dark:border-zinc-800/80 shadow-sm dark:shadow-none backdrop-blur-md">
             <h4 className="font-semibold text-amber-900 dark:text-amber-400 flex items-center gap-2 mb-4">
               <AlertCircle className="h-5 w-5 text-amber-600 dark:text-amber-500" />
               注意事项

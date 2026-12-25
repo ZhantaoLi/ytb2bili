@@ -20,7 +20,7 @@ export default function RootLayout({
 }) {
   return (
     <html lang="zh-CN" suppressHydrationWarning>
-      <body className="min-h-screen bg-gray-50 dark:bg-gray-900 dark:text-gray-100">
+      <body className="min-h-screen bg-zinc-100 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 bg-grid transition-colors duration-200">
         <RootLayoutClient>
           {children}
         </RootLayoutClient>

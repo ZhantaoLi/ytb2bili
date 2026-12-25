@@ -14,6 +14,7 @@ config.toml
 *.swo
 node_modules/
 cookies/
+cookies.txt
 login_info.json
 
 # 系统文件

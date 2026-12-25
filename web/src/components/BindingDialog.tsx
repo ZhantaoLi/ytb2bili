@@ -243,7 +243,7 @@ export default function BindingDialog({
               leaveFrom="opacity-100 scale-100"
               leaveTo="opacity-0 scale-95"
             >
-              <Dialog.Panel className="w-full max-w-md transform overflow-hidden rounded-2xl bg-white dark:bg-gray-800 p-4 sm:p-6 shadow-xl transition-all">
+              <Dialog.Panel className="w-full max-w-md transform overflow-hidden rounded-2xl bg-white dark:bg-zinc-900 p-4 sm:p-6 shadow-xl transition-all">
                 {/* 头部 */}
                 <div className="flex items-center justify-between mb-4 sm:mb-6">
                   <Dialog.Title className="text-base sm:text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
@@ -342,7 +342,7 @@ export default function BindingDialog({
                   <div className="mt-6 flex gap-3">
                     <button
                       onClick={handleClose}
-                      className="flex-1 px-4 py-2 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors text-sm font-medium"
+                      className="flex-1 px-4 py-2 bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors text-sm font-medium"
                     >
                       取消
                     </button>

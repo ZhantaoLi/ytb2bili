@@ -206,18 +206,18 @@ export default function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
   };
 
   const renderShell = (children: ReactNode) => (
-    <div className="relative min-h-screen overflow-hidden bg-gray-50 text-gray-900 dark:bg-gray-900 dark:text-gray-100">
+    <div className="relative min-h-screen overflow-hidden bg-gray-50 text-gray-900 dark:bg-zinc-950 dark:text-gray-100">
       <div className="pointer-events-none absolute inset-0">
         <div className="absolute left-[-12rem] top-[-10rem] h-[28rem] w-[28rem] rounded-full bg-blue-200/50 blur-3xl dark:bg-blue-500/10" />
         <div className="absolute bottom-[-14rem] right-[-10rem] h-[30rem] w-[30rem] rounded-full bg-cyan-100/70 blur-3xl dark:bg-cyan-500/10" />
-        <div className="absolute inset-0 bg-[linear-gradient(rgba(15,23,42,0.035)_1px,transparent_1px),linear-gradient(90deg,rgba(15,23,42,0.035)_1px,transparent_1px)] bg-[size:42px_42px] dark:bg-[linear-gradient(rgba(255,255,255,0.035)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.035)_1px,transparent_1px)]" />
+        <div className="absolute inset-0 bg-grid" />
       </div>
 
       <main className="relative mx-auto flex min-h-screen w-full max-w-6xl flex-col justify-center px-4 py-8 sm:px-6 lg:px-8">
         <div className="mb-6 flex items-center justify-between">
           <div>
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-2xl border border-blue-200 bg-white shadow-sm dark:border-white/[0.08] dark:bg-[#131722]">
+              <div className="flex h-10 w-10 items-center justify-center rounded-2xl border border-blue-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
                 <ShieldCheck className="h-5 w-5 text-blue-600 dark:text-blue-400" />
               </div>
               <div>
@@ -226,13 +226,13 @@ export default function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
               </div>
             </div>
           </div>
-          <div className="hidden rounded-full border border-slate-200 bg-white/70 px-4 py-2 text-xs font-medium text-slate-600 shadow-sm backdrop-blur-xl dark:border-white/[0.08] dark:bg-[#131722]/70 dark:text-slate-400 sm:block">
+          <div className="hidden rounded-full border border-slate-200 bg-white/70 px-4 py-2 text-xs font-medium text-slate-600 shadow-sm backdrop-blur-xl dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-slate-400 sm:block">
             http://localhost:8096
           </div>
         </div>
 
-        <div className="grid overflow-hidden rounded-[2rem] border border-white/80 bg-white/75 shadow-2xl shadow-slate-900/10 backdrop-blur-2xl dark:border-white/[0.08] dark:bg-[#131722]/80 dark:shadow-black/35 lg:grid-cols-[0.9fr_1.1fr]">
-          <aside className="relative border-b border-slate-200/70 p-6 dark:border-white/[0.06] lg:border-b-0 lg:border-r lg:p-8">
+        <div className="grid overflow-hidden rounded-[2rem] border border-white/80 bg-white/75 shadow-2xl shadow-slate-900/10 backdrop-blur-2xl dark:border-zinc-800 dark:bg-zinc-900/75 dark:shadow-black/35 lg:grid-cols-[0.9fr_1.1fr]">
+          <aside className="relative border-b border-slate-200/70 p-6 dark:border-zinc-800/80 lg:border-b-0 lg:border-r lg:p-8">
             <div className="relative">
               <div className="space-y-3">
                 {foundations.map((item) => {
@@ -240,7 +240,7 @@ export default function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
                   return (
                     <div
                       key={item.title}
-                      className="group rounded-2xl border border-slate-200/80 bg-white/70 p-4 shadow-sm transition duration-300 hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-lg hover:shadow-blue-950/5 dark:border-white/[0.06] dark:bg-white/[0.03] dark:hover:border-blue-500/30 dark:hover:shadow-blue-500/10"
+                      className="group rounded-2xl border border-slate-200/80 bg-white/70 p-4 shadow-sm transition duration-300 hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-lg hover:shadow-blue-950/5 dark:border-zinc-800/80 dark:bg-white/[0.03] dark:hover:border-blue-500/30 dark:hover:shadow-blue-500/10"
                     >
                       <div className="flex gap-3">
                         <div className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl bg-slate-100 text-blue-600 transition group-hover:bg-blue-50 dark:bg-white/[0.05] dark:text-blue-400 dark:group-hover:bg-blue-500/10">
@@ -306,7 +306,7 @@ export default function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
                   type="text"
                   value={setupUsername}
                   onChange={(e) => setSetupUsername(e.target.value)}
-                  className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-950 shadow-sm outline-none transition focus:border-blue-400 focus:ring-4 focus:ring-blue-500/10 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-white"
+                  className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-950 shadow-sm outline-none transition focus:border-blue-400 focus:ring-4 focus:ring-blue-500/10 dark:border-zinc-800 dark:bg-white/[0.03] dark:text-white"
                   required
                   autoComplete="username"
                 />
@@ -321,7 +321,7 @@ export default function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
                   type="email"
                   value={setupEmail}
                   onChange={(e) => setSetupEmail(e.target.value)}
-                  className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-950 shadow-sm outline-none transition focus:border-blue-400 focus:ring-4 focus:ring-blue-500/10 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-white"
+                  className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-950 shadow-sm outline-none transition focus:border-blue-400 focus:ring-4 focus:ring-blue-500/10 dark:border-zinc-800 dark:bg-white/[0.03] dark:text-white"
                   placeholder="owner@example.com"
                   autoComplete="email"
                 />
@@ -337,7 +337,7 @@ export default function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
                 type="password"
                 value={setupPassword}
                 onChange={(e) => setSetupPassword(e.target.value)}
-                className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-950 shadow-sm outline-none transition focus:border-blue-400 focus:ring-4 focus:ring-blue-500/10 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-white"
+                className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-950 shadow-sm outline-none transition focus:border-blue-400 focus:ring-4 focus:ring-blue-500/10 dark:border-zinc-800 dark:bg-white/[0.03] dark:text-white"
                 placeholder="至少 12 个字符"
                 required
                 minLength={12}
@@ -354,7 +354,7 @@ export default function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
                 type="password"
                 value={setupPasswordConfirm}
                 onChange={(e) => setSetupPasswordConfirm(e.target.value)}
-                className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-950 shadow-sm outline-none transition focus:border-blue-400 focus:ring-4 focus:ring-blue-500/10 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-white"
+                className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-950 shadow-sm outline-none transition focus:border-blue-400 focus:ring-4 focus:ring-blue-500/10 dark:border-zinc-800 dark:bg-white/[0.03] dark:text-white"
                 placeholder="再次输入密码"
                 required
                 minLength={12}
@@ -409,7 +409,7 @@ export default function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-950 shadow-sm outline-none transition focus:border-blue-400 focus:ring-4 focus:ring-blue-500/10 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-white"
+              className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-950 shadow-sm outline-none transition focus:border-blue-400 focus:ring-4 focus:ring-blue-500/10 dark:border-zinc-800 dark:bg-white/[0.03] dark:text-white"
               placeholder="admin"
               required
               autoComplete="username"
@@ -425,7 +425,7 @@ export default function AdminLogin({ onLoginSuccess }: AdminLoginProps) {
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-950 shadow-sm outline-none transition focus:border-blue-400 focus:ring-4 focus:ring-blue-500/10 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-white"
+              className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-slate-950 shadow-sm outline-none transition focus:border-blue-400 focus:ring-4 focus:ring-blue-500/10 dark:border-zinc-800 dark:bg-white/[0.03] dark:text-white"
               placeholder="请输入管理员密码"
               required
               autoComplete="current-password"

@@ -177,7 +177,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
         return 'bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-400';
       case 'pending':
       default:
-        return 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-300';
+        return 'bg-gray-100 text-gray-800 dark:bg-zinc-900 dark:text-gray-300';
     }
   };
 
@@ -283,7 +283,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
       </div>
 
       {/* 标签页 */}
-      <div className="border-b border-gray-200 dark:border-white/[0.05]">
+      <div className="border-b border-gray-200 dark:border-zinc-800/80">
         <div className="flex space-x-4 md:space-x-8 overflow-x-auto whitespace-nowrap scrollbar-hide pb-1">
           {tabs.map(tab => (
             <button
@@ -295,7 +295,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
               className={`pb-3 px-1 text-xs md:text-sm font-medium border-b-2 transition-colors ${
                 activeTab === tab.key
                   ? 'border-blue-500 text-blue-600'
-                  : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:text-gray-300 hover:border-gray-300 dark:border-gray-600'
+                  : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:text-gray-300 hover:border-gray-300 dark:border-zinc-700'
               }`}
             >
               {tab.label}
@@ -316,7 +316,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
         <div className="flex items-center justify-between mb-4">
           <h3 className="text-base md:text-lg font-semibold text-gray-900 dark:text-white">视频处理任务链</h3>
         </div>
-        <div className="bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-lg border border-gray-200 dark:border-white/[0.05] shadow-sm dark:shadow-none">
+        <div className="bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-lg border border-gray-200 dark:border-zinc-800/80 shadow-sm dark:shadow-none">
           {paginatedVideos.length === 0 ? (
             <div className="p-12 text-center text-gray-500 dark:text-gray-400">
               暂无任务数据
@@ -384,7 +384,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
                       </div>
                     </div>
                     {expandedVideoId === video.id && (
-                      <div className="p-4 border-t border-gray-200 dark:border-white/[0.05] bg-gray-50 dark:bg-white/[0.02]">
+                      <div className="p-4 border-t border-gray-200 dark:border-zinc-800/80 bg-gray-50 dark:bg-white/[0.02]">
                         {isDetailLoading ? (
                           <div className="text-center text-gray-500 dark:text-gray-400">加载任务步骤...</div>
                         ) : detailedVideo && detailedVideo.task_steps ? (
@@ -411,7 +411,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
           <button
             onClick={() => handlePageChange(currentPage - 1)}
             disabled={currentPage === 1}
-            className="px-3 py-1 text-xs md:text-sm text-gray-600 dark:text-gray-400 bg-white dark:bg-white/[0.02] border border-gray-300 dark:border-white/[0.05] rounded-md hover:bg-gray-50 dark:hover:bg-white/[0.05] disabled:opacity-50"
+            className="px-3 py-1 text-xs md:text-sm text-gray-600 dark:text-gray-400 bg-white dark:bg-white/[0.02] border border-gray-300 dark:border-zinc-800/80 rounded-md hover:bg-gray-50 dark:hover:bg-white/[0.05] disabled:opacity-50"
           >
             上一页
           </button>
@@ -421,7 +421,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
           <button
             onClick={() => handlePageChange(currentPage + 1)}
             disabled={currentPage === totalPages}
-            className="px-3 py-1 text-xs md:text-sm text-gray-600 dark:text-gray-400 bg-white dark:bg-white/[0.02] border border-gray-300 dark:border-white/[0.05] rounded-md hover:bg-gray-50 dark:hover:bg-white/[0.05] disabled:opacity-50"
+            className="px-3 py-1 text-xs md:text-sm text-gray-600 dark:text-gray-400 bg-white dark:bg-white/[0.02] border border-gray-300 dark:border-zinc-800/80 rounded-md hover:bg-gray-50 dark:hover:bg-white/[0.05] disabled:opacity-50"
           >
             下一页
           </button>
@@ -431,7 +431,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
       {/* 自动化调度说明 */}
       <div>
         <h3 className="text-base md:text-lg font-semibold text-gray-900 dark:text-white mb-4">自动化调度策略</h3>
-        <div className="bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-white/[0.05]">
+        <div className="bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-zinc-800/80">
           <div className="p-6 space-y-3 md:space-y-4">
             <div className="flex items-start space-x-3">
               <div className="flex-shrink-0 w-8 h-8 bg-blue-100 rounded-lg flex items-center justify-center">
@@ -497,21 +497,21 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
 
       {/* 统计汇总 */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-white/[0.05] p-4 shadow-sm dark:shadow-none">
+        <div className="bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-zinc-800/80 p-4 shadow-sm dark:shadow-none">
           <div className="text-xs md:text-sm text-gray-600 dark:text-gray-400 mb-1">总任务数</div>
           <div className="text-2xl font-bold text-gray-900 dark:text-white">{videos.length}</div>
         </div>
-        <div className="bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-white/[0.05] p-4 shadow-sm dark:shadow-none">
+        <div className="bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-zinc-800/80 p-4 shadow-sm dark:shadow-none">
           <div className="text-xs md:text-sm text-gray-600 dark:text-gray-400 mb-1">进行中</div>
           <div className="text-2xl font-bold text-blue-600">
             {categories.processing.length + categories.uploading.length + categories.uploaded.length}
           </div>
         </div>
-        <div className="bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-white/[0.05] p-4 shadow-sm dark:shadow-none">
+        <div className="bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-zinc-800/80 p-4 shadow-sm dark:shadow-none">
           <div className="text-xs md:text-sm text-gray-600 dark:text-gray-400 mb-1">已完成</div>
           <div className="text-2xl font-bold text-green-600">{categories.completed.length}</div>
         </div>
-        <div className="bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-white/[0.05] p-4 shadow-sm dark:shadow-none">
+        <div className="bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-zinc-800/80 p-4 shadow-sm dark:shadow-none">
           <div className="text-xs md:text-sm text-gray-600 dark:text-gray-400 mb-1">失败</div>
           <div className="text-2xl font-bold text-red-600">{categories.failed.length}</div>
         </div>
@@ -520,8 +520,8 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
       {/* 删除确认弹窗：使用 createPortal 渲染到 body，解决 z-index 和 backdrop-blur 遮挡及居中问题 */}
       {mounted && confirmTarget && createPortal(
         <div className="fixed inset-0 z-[100] flex items-center justify-center pb-[10vh] bg-black/40 p-4">
-          <div className="bg-white dark:bg-[#131722]/95 backdrop-blur-xl rounded-xl shadow-[0_8px_30px_rgb(0,0,0,0.12)] dark:shadow-[0_8px_30px_rgb(0,0,0,0.5)] w-full max-w-md border border-gray-200 dark:border-white/[0.1] transform transition-all">
-            <div className="relative flex items-center justify-between p-5 border-b border-gray-100 dark:border-white/[0.05]">
+          <div className="bg-white dark:bg-zinc-900/95 backdrop-blur-xl rounded-xl shadow-[0_8px_30px_rgb(0,0,0,0.12)] dark:shadow-[0_8px_30px_rgb(0,0,0,0.5)] w-full max-w-md border border-gray-200 dark:border-zinc-700/80 transform transition-all">
+            <div className="relative flex items-center justify-between p-5 border-b border-gray-100 dark:border-zinc-800/80">
               <h3 className="text-base md:text-lg font-semibold text-red-600 dark:text-red-400">确认删除</h3>
               <button
                 onClick={() => !isDeleting && setConfirmTarget(null)}
@@ -549,7 +549,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
               )}
             </div>
 
-            <div className="relative p-5 flex justify-end space-x-3 border-t border-gray-100 dark:border-white/[0.05]">
+            <div className="relative p-5 flex justify-end space-x-3 border-t border-gray-100 dark:border-zinc-800/80">
               <button
                 onClick={() => setConfirmTarget(null)}
                 disabled={isDeleting}
@@ -603,7 +603,7 @@ const TaskStepDetail = ({ steps, onRetry }: { steps: TaskStep[], onRetry: (stepN
       <h5 className="font-semibold text-gray-800 dark:text-gray-200">任务步骤</h5>
       <ul className="space-y-2">
         {[...steps].sort((a, b) => a.step_order - b.step_order).map(step => (
-          <li key={step.step_name} className="p-3 bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-white/[0.05]">
+          <li key={step.step_name} className="p-3 bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-zinc-800/80">
             <div className="flex items-center justify-between">
               <div className="flex-1">
                 <div className="flex items-center space-x-2">
