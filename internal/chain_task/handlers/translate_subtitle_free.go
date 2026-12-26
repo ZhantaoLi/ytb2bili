@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const (
@@ -290,9 +291,10 @@ func (t *TranslateSubtitle) translateOneWithMyMemory(text string) (string, error
 	if err != nil {
 		return "", err
 	}
+	srcLang := detectSourceLanguageFromTexts([]string{text}, t.freeSourceLanguage())
 	query := endpoint.Query()
 	query.Set("q", truncateForMyMemory(text))
-	query.Set("langpair", t.freeSourceLanguage()+"|"+t.freeTargetLanguage("google"))
+	query.Set("langpair", srcLang+"|"+t.freeTargetLanguage("google"))
 	endpoint.RawQuery = query.Encode()
 
 	doReq := func(client *http.Client) ([]byte, int, error) {
@@ -404,6 +406,35 @@ func (t *TranslateSubtitle) translateOneWithGoogleMobile(text string) (string, e
 		return "", fmt.Errorf("google translate result is empty")
 	}
 	return result, nil
+}
+
+func detectSourceLanguageFromTexts(texts []string, fallback string) string {
+	var hangul, kana, cyrillic int
+	for _, s := range texts {
+		for _, r := range s {
+			switch {
+			case unicode.Is(unicode.Hangul, r):
+				hangul++
+			case unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r):
+				kana++
+			case unicode.Is(unicode.Cyrillic, r):
+				cyrillic++
+			}
+		}
+	}
+	switch {
+	case hangul >= 3 && hangul >= kana && hangul >= cyrillic:
+		return "ko"
+	case kana >= 3 && kana >= hangul && kana >= cyrillic:
+		return "ja"
+	case cyrillic >= 4:
+		return "ru"
+	default:
+		if strings.TrimSpace(fallback) != "" {
+			return fallback
+		}
+		return "en"
+	}
 }
 
 func (t *TranslateSubtitle) freeSourceLanguage() string {

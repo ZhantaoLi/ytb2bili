@@ -14,6 +14,7 @@ import (
 	"github.com/ZhantaoLi/ytb2bili/pkg/logger"
 	biliAccountService "github.com/ZhantaoLi/ytb2bili/pkg/services"
 	"github.com/ZhantaoLi/ytb2bili/pkg/store"
+	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
 	"github.com/gin-gonic/gin"
 	"github.com/robfig/cron/v3"
 	"go.uber.org/fx"
@@ -103,6 +104,8 @@ func (l *AppLifecycle) OnStop(ctx context.Context) error {
 }
 
 func main() {
+	// 对标准库 log 输出做敏感凭据脱敏（防止上游 bilibili-go-sdk 明文打印 access_key / sign 等参数）
+	log.SetOutput(utils.NewRedactingWriter(os.Stderr))
 
 	configFile := os.Getenv("CONFIG_FILE")
 	if configFile == "" {

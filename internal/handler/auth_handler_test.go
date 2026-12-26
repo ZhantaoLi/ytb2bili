@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -349,5 +352,42 @@ func TestEnsureAdminUserLegacyIsDisabled(t *testing.T) {
 
 	if _, err := handler.ensureAdminUserLegacy(); err == nil {
 		t.Fatal("ensureAdminUserLegacy() should be disabled")
+	}
+}
+
+func TestNewAuthHandlerPersistsGeneratedJWTSecretAcrossRestarts(t *testing.T) {
+	dataDir := t.TempDir()
+
+	cfg1 := types.NewDefaultConfig()
+	cfg1.DataPath = dataDir
+	cfg1.Auth.JWTSecret = ""
+	h1 := NewAuthHandler(core.NewServer(cfg1, zap.NewNop().Sugar()))
+
+	token, err := h1.JWTManager.GenerateToken("admin-1", "admin@example.test", "admin")
+	if err != nil {
+		t.Fatalf("GenerateToken() error = %v", err)
+	}
+
+	keyPath := filepath.Join(dataDir, "secrets", "jwt_secret.key")
+	info, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("expected persisted jwt_secret.key: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatalf("jwt_secret.key perm = %o, want 0600", info.Mode().Perm())
+	}
+
+	// Simulate restart with empty JWTSecret pointing to same DataPath
+	cfg2 := types.NewDefaultConfig()
+	cfg2.DataPath = dataDir
+	cfg2.Auth.JWTSecret = ""
+	h2 := NewAuthHandler(core.NewServer(cfg2, zap.NewNop().Sugar()))
+
+	claims, err := h2.JWTManager.ValidateToken(token)
+	if err != nil {
+		t.Fatalf("ValidateToken() after restart failed: %v", err)
+	}
+	if claims.UserID != "admin-1" {
+		t.Fatalf("claims.UserID = %q, want admin-1", claims.UserID)
 	}
 }

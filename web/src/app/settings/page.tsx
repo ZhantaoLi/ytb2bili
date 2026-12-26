@@ -891,7 +891,7 @@ export default function SettingsPage() {
                     placeholder="en"
                   />
                   <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                    用于优先拉取对应语种的 YouTube 原生字幕；回退的 B 站必剪 ASR 仅支持中文语音识别，外语视频缺失 YouTube 字幕时会自动拦截疑似中文空耳结果。
+                    填 auto 或留空可自动探测视频原声字幕；填 en 等语种未命中时也会自动回退探测视频实际可用字幕（如韩/日/中原生字幕）。回退的 B 站必剪 ASR 仅支持中文语音识别，外语视频缺失 YouTube 字幕时会自动拦截疑似中文空耳结果。
                   </p>
                 </div>
                 <div className="flex justify-end">

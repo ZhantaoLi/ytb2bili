@@ -414,3 +414,54 @@ func restoreFreeTranslateEndpoints(t *testing.T, googleGTX, myMemory, googleMobi
 		freeTranslateRequestDelay = oldDelay
 	})
 }
+
+func TestTranslateSubtitleSkipsWhenSourceIsAlreadyChinese(t *testing.T) {
+	tmpDir := t.TempDir()
+	enSRT := filepath.Join(tmpDir, "en.srt")
+	content := "1\n00:00:01,000 --> 00:00:03,000\n大家好，欢迎收看今天的视频教程\n\n"
+	if err := os.WriteFile(enSRT, []byte(content), 0644); err != nil {
+		t.Fatalf("write chinese srt: %v", err)
+	}
+
+	// Point all free endpoints to failing URLs to prove zero external calls are made
+	restoreFreeTranslateEndpoints(t, "http://127.0.0.1:1/gtx", "http://127.0.0.1:1/mm", "http://127.0.0.1:1/g")
+
+	cfg := types.NewDefaultConfig()
+	task := &TranslateSubtitle{
+		BaseTask: base.BaseTask{
+			Name: "translate_subtitles",
+			StateManager: &manager.StateManager{
+				VideoID:     "already-zh",
+				CurrentDir:  tmpDir,
+				OriginalSRT: enSRT,
+			},
+		},
+		App:        &core.AppServer{Config: cfg, Logger: zap.NewNop().Sugar()},
+		GroupSize:  25,
+		MaxWorkers: 1,
+	}
+
+	ctx := map[string]interface{}{}
+	if ok := task.Execute(ctx); !ok {
+		t.Fatalf("Execute() = false, want true for already-Chinese subtitle, ctx=%v", ctx)
+	}
+	zhBytes, err := os.ReadFile(filepath.Join(tmpDir, "zh.srt"))
+	if err != nil {
+		t.Fatalf("read zh.srt: %v", err)
+	}
+	if !strings.Contains(string(zhBytes), "大家好，欢迎收看今天的视频教程") {
+		t.Fatalf("zh.srt = %q, want original Chinese subtitle copied directly", string(zhBytes))
+	}
+}
+
+func TestDetectSourceLanguageFromTextsForMyMemory(t *testing.T) {
+	if got := detectSourceLanguageFromTexts([]string{"안녕하세요 여러분"}, "en"); got != "ko" {
+		t.Fatalf("Korean detection = %q, want ko", got)
+	}
+	if got := detectSourceLanguageFromTexts([]string{"こんにちは、今日はいい天気ですね"}, "en"); got != "ja" {
+		t.Fatalf("Japanese detection = %q, want ja", got)
+	}
+	if got := detectSourceLanguageFromTexts([]string{"Hello everyone"}, "en"); got != "en" {
+		t.Fatalf("English fallback = %q, want en", got)
+	}
+}

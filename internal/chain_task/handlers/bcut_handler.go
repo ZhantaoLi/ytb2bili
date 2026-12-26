@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -271,6 +272,171 @@ func normalizeSubtitleLangBase(lang string) string {
 	return trimmed
 }
 
+// selectYouTubeSubtitleLanguages 根据配置的期望语种、视频原声语种以及实际可用的人工/自动字幕表，
+// 按优先级挑选应下载的 YouTube 字幕语种列表。
+func selectYouTubeSubtitleLanguages(configuredLang, videoLang string, manualSubs, autoSubs map[string]interface{}) []string {
+	addUnique := func(dst []string, seen map[string]struct{}, keys ...string) []string {
+		for _, k := range keys {
+			k = strings.TrimSpace(k)
+			if k == "" {
+				continue
+			}
+			if _, ok := seen[k]; ok {
+				continue
+			}
+			seen[k] = struct{}{}
+			dst = append(dst, k)
+		}
+		return dst
+	}
+
+	matchingKeys := func(m map[string]interface{}, lang string) []string {
+		if len(m) == 0 {
+			return nil
+		}
+		raw := strings.TrimSpace(lang)
+		base := normalizeSubtitleLangBase(raw)
+		if base == "" || base == "auto" {
+			return nil
+		}
+		var out []string
+		seen := map[string]struct{}{}
+		for _, exact := range []string{base + "-orig", raw, base} {
+			if _, ok := m[exact]; ok {
+				out = addUnique(out, seen, exact)
+			}
+		}
+		var prefixMatches []string
+		for k := range m {
+			if normalizeSubtitleLangBase(k) == base {
+				prefixMatches = append(prefixMatches, k)
+			}
+		}
+		sort.Strings(prefixMatches)
+		return addUnique(out, seen, prefixMatches...)
+	}
+
+	var result []string
+	seen := map[string]struct{}{}
+
+	cfgBase := normalizeSubtitleLangBase(configuredLang)
+	// 1. 显式配置了具体语种（非空/非 auto）且视频实际存在对应轨道时，优先命中
+	if cfgBase != "" && cfgBase != "auto" {
+		result = addUnique(result, seen, matchingKeys(manualSubs, configuredLang)...)
+		result = addUnique(result, seen, matchingKeys(autoSubs, configuredLang)...)
+		if len(result) > 0 {
+			return result
+		}
+	}
+
+	// 2. auto 或默认语种未命中时，自动按优先级探测：
+	//    人工中文字幕 -> 人工原声字幕 -> 其他人工字幕 -> 自动 *-orig 原声字幕 -> 自动 videoLang -> 常见备选
+	zhPriority := []string{"zh-Hans", "zh-CN", "zh-Hant", "zh-TW", "zh"}
+	for _, z := range zhPriority {
+		if _, ok := manualSubs[z]; ok {
+			result = addUnique(result, seen, z)
+		}
+	}
+	result = addUnique(result, seen, matchingKeys(manualSubs, "zh")...)
+
+	videoBase := normalizeSubtitleLangBase(videoLang)
+	if videoBase != "" && videoBase != "auto" {
+		result = addUnique(result, seen, matchingKeys(manualSubs, videoLang)...)
+	}
+
+	if len(manualSubs) > 0 {
+		var otherManual []string
+		for k := range manualSubs {
+			if strings.EqualFold(k, "live_chat") {
+				continue
+			}
+			otherManual = append(otherManual, k)
+		}
+		sort.Strings(otherManual)
+		result = addUnique(result, seen, otherManual...)
+	}
+
+	if videoBase != "" && videoBase != "auto" {
+		origKey := videoBase + "-orig"
+		if _, ok := autoSubs[origKey]; ok {
+			result = addUnique(result, seen, origKey)
+		}
+	}
+	if len(autoSubs) > 0 {
+		var autoOrig []string
+		for k := range autoSubs {
+			if strings.HasSuffix(strings.ToLower(k), "-orig") {
+				autoOrig = append(autoOrig, k)
+			}
+		}
+		sort.Strings(autoOrig)
+		result = addUnique(result, seen, autoOrig...)
+	}
+
+	if videoBase != "" && videoBase != "auto" {
+		result = addUnique(result, seen, matchingKeys(autoSubs, videoLang)...)
+	}
+
+	commonFallbacks := []string{"en-orig", "en", "en-US", "en-GB", "ja-orig", "ja", "ko-orig", "ko", "zh-Hans", "zh-CN"}
+	for _, cand := range commonFallbacks {
+		if _, ok := manualSubs[cand]; ok {
+			result = addUnique(result, seen, cand)
+		} else if _, ok := autoSubs[cand]; ok {
+			result = addUnique(result, seen, cand)
+		}
+	}
+
+	return result
+}
+
+func extractSubtitleLanguageFromFilename(outputBase, subtitlePath string) string {
+	baseName := filepath.Base(outputBase)
+	fileName := filepath.Base(subtitlePath)
+	prefix := baseName + "."
+	if !strings.HasPrefix(fileName, prefix) {
+		return ""
+	}
+	rest := strings.TrimPrefix(fileName, prefix)
+	ext := filepath.Ext(rest)
+	if ext != "" {
+		rest = strings.TrimSuffix(rest, ext)
+	}
+	return strings.TrimSpace(rest)
+}
+
+func (h *BcutHandler) probeYouTubeSubtitleTracks(ytdlpPath, videoURL, proxyURL string, authAttempt ytDlpAuthAttempt) (string, map[string]interface{}, map[string]interface{}, error) {
+	args := []string{"--dump-json", "--no-download", "--ignore-no-formats-error"}
+	args = append(args, authAttempt.args...)
+	args = appendYtDlpRuntimeArgs(args, exec.LookPath)
+	if strings.TrimSpace(proxyURL) != "" {
+		args = append(args, "--proxy", proxyURL)
+	}
+	args = append(args, "--", videoURL)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ytdlpPath, args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", nil, nil, fmt.Errorf("探测 YouTube 字幕列表失败: %w", err)
+	}
+
+	raw := strings.TrimSpace(string(output))
+	if jsonStart := strings.Index(raw, "{"); jsonStart > 0 {
+		raw = raw[jsonStart:]
+	}
+
+	var info struct {
+		Language          string                 `json:"language"`
+		Subtitles         map[string]interface{} `json:"subtitles"`
+		AutomaticCaptions map[string]interface{} `json:"automatic_captions"`
+	}
+	if err := json.Unmarshal([]byte(raw), &info); err != nil {
+		return "", nil, nil, fmt.Errorf("解析 YouTube 字幕列表失败: %w", err)
+	}
+	return info.Language, info.Subtitles, info.AutomaticCaptions, nil
+}
+
 func detectBcutLanguageMismatch(expectedLang, videoID string, resultData map[string]interface{}) (bool, string) {
 	base := normalizeSubtitleLangBase(expectedLang)
 	if base == "" || base == "auto" || base == "zh" {
@@ -345,7 +511,8 @@ func (h *BcutHandler) downloadYouTubeSubtitle(context map[string]interface{}) (b
 	}
 
 	videoURL := downloadTask.getVideoURL()
-	languages := preferredYouTubeSubtitleLanguagesFor(h.Language)
+	configuredBase := normalizeSubtitleLangBase(h.Language)
+	isAutoLang := configuredBase == "" || configuredBase == "auto"
 	outputBase := filepath.Join(h.StateManager.CurrentDir, "youtube_captions")
 	proxyCfg := h.App.Config.GetProxyConfig()
 	proxyURL := proxyCfg.ProxyHost
@@ -354,52 +521,107 @@ func (h *BcutHandler) downloadYouTubeSubtitle(context map[string]interface{}) (b
 	authAttempts, cleanupCookies := downloadTask.buildYtDlpAuthAttempts()
 	defer cleanupCookies()
 
+	tryDownload := func(langs []string, pURL string, authAttempt ytDlpAuthAttempt) (string, []string, error) {
+		command := buildYouTubeSubtitleCommand(youtubeSubtitleCommandOptions{
+			YtDlpPath:   ytdlpPath,
+			VideoURL:    videoURL,
+			OutputBase:  outputBase,
+			Languages:   langs,
+			Format:      "srt",
+			ProxyURL:    pURL,
+			AuthAttempt: authAttempt,
+		})
+		stderrLines, runErr := runCommandWithTimeout(
+			command,
+			h.StateManager.CurrentDir,
+			10*time.Minute,
+			nil,
+			func(reader io.Reader) {
+				downloadTask.logOutput(reader, "INFO")
+			},
+			func(reader io.Reader) []string {
+				return downloadTask.logAndCollectOutput(reader, "ERROR")
+			},
+		)
+		if runErr != nil {
+			return "", stderrLines, runErr
+		}
+		return findPreferredYouTubeSubtitleFile(outputBase, langs, "srt"), stderrLines, nil
+	}
+
 	var lastErr error
 	for _, proxyURL := range subtitleProxyAttempts(useProxy, proxyURL) {
 		for _, authAttempt := range authAttempts {
-			command := buildYouTubeSubtitleCommand(youtubeSubtitleCommandOptions{
-				YtDlpPath:   ytdlpPath,
-				VideoURL:    videoURL,
-				OutputBase:  outputBase,
-				Languages:   languages,
-				Format:      "srt",
-				ProxyURL:    proxyURL,
-				AuthAttempt: authAttempt,
-			})
 			h.App.Logger.Infof("🔐 YouTube 字幕认证方式: %s", authAttempt.label)
 			if proxyURL != "" {
 				h.App.Logger.Infof("📡 YouTube 字幕使用代理: %s", proxyURL)
 			}
 
-			stderrLines, err := runCommandWithTimeout(
-				command,
-				h.StateManager.CurrentDir,
-				10*time.Minute,
-				nil,
-				func(reader io.Reader) {
-					downloadTask.logOutput(reader, "INFO")
-				},
-				func(reader io.Reader) []string {
-					return downloadTask.logAndCollectOutput(reader, "ERROR")
-				},
-			)
-			if err != nil {
-				lastErr = fmt.Errorf("%w: %s", err, strings.TrimSpace(strings.Join(stderrLines, "\n")))
-				if isYouTubeAuthChallenge(stderrLines) {
+			var subtitlePath string
+			var chosenLangs []string
+
+			if !isAutoLang {
+				chosenLangs = preferredYouTubeSubtitleLanguagesFor(h.Language)
+				path, stderrLines, runErr := tryDownload(chosenLangs, proxyURL, authAttempt)
+				if runErr != nil {
+					lastErr = fmt.Errorf("%w: %s", runErr, strings.TrimSpace(strings.Join(stderrLines, "\n")))
+					if isYouTubeAuthChallenge(stderrLines) {
+						continue
+					}
+				} else {
+					subtitlePath = path
+				}
+			}
+
+			// auto 模式，或显式默认语种未命中时，自动探测视频实际可用字幕语种（如 ko-orig / ja-orig / zh-Hans）
+			if subtitlePath == "" {
+				videoLang, manualSubs, autoSubs, probeErr := h.probeYouTubeSubtitleTracks(ytdlpPath, videoURL, proxyURL, authAttempt)
+				if probeErr != nil {
+					if lastErr == nil {
+						lastErr = probeErr
+					}
 					continue
 				}
+				detectedLangs := selectYouTubeSubtitleLanguages("", videoLang, manualSubs, autoSubs)
+				if len(detectedLangs) == 0 {
+					lastErr = fmt.Errorf("视频无可用 YouTube 字幕轨道 (video_lang=%q)", videoLang)
+					continue
+				}
+				if len(detectedLangs) > 4 {
+					detectedLangs = detectedLangs[:4]
+				}
+				h.App.Logger.Infof("🔎 自动探测到 YouTube 可用字幕语种 (video_lang=%q): %s", videoLang, strings.Join(detectedLangs, ", "))
+				path, stderrLines, runErr := tryDownload(detectedLangs, proxyURL, authAttempt)
+				if runErr != nil {
+					lastErr = fmt.Errorf("%w: %s", runErr, strings.TrimSpace(strings.Join(stderrLines, "\n")))
+					continue
+				}
+				subtitlePath = path
+				chosenLangs = detectedLangs
+			}
+
+			if subtitlePath == "" {
+				lastErr = fmt.Errorf("yt-dlp 未生成 YouTube 字幕文件 (langs=%v)", chosenLangs)
 				continue
 			}
 
-			subtitlePath := findPreferredYouTubeSubtitleFile(outputBase, languages, "srt")
-			if subtitlePath == "" {
-				lastErr = fmt.Errorf("yt-dlp 未生成 YouTube 字幕文件")
-				continue
-			}
 			if err := copyLocalFile(subtitlePath, h.StateManager.OriginalSRT); err != nil {
 				return false, err
 			}
-			h.App.Logger.Infof("✅ 已优先使用 YouTube 字幕: %s", subtitlePath)
+
+			actualLang := extractSubtitleLanguageFromFilename(outputBase, subtitlePath)
+			if actualLang != "" {
+				context["subtitle_language"] = actualLang
+				context["language"] = actualLang
+				if baseLang := normalizeSubtitleLangBase(actualLang); baseLang != "" {
+					langSRT := filepath.Join(h.StateManager.CurrentDir, baseLang+".srt")
+					if filepath.Clean(langSRT) != filepath.Clean(h.StateManager.OriginalSRT) {
+						_ = copyLocalFile(subtitlePath, langSRT)
+					}
+				}
+			}
+
+			h.App.Logger.Infof("✅ 已优先使用 YouTube 字幕: %s (language=%s)", subtitlePath, actualLang)
 			context["subtitle_path"] = h.StateManager.OriginalSRT
 			context["subtitle_source"] = "youtube"
 			context["youtube_subtitle_path"] = subtitlePath

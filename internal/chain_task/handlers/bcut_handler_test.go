@@ -360,3 +360,53 @@ func TestBcutQueryResultWithRetryFailsFastOnBusinessError(t *testing.T) {
 		t.Fatalf("calls = %d, want 1 (fail fast on business error)", calls)
 	}
 }
+
+func TestSelectYouTubeSubtitleLanguagesAutoAndFallback(t *testing.T) {
+	// 1. auto on Korean video with auto ko-orig -> selects ko-orig
+	gotKo := selectYouTubeSubtitleLanguages("auto", "ko", nil, map[string]interface{}{
+		"ko-orig": []interface{}{},
+		"en":      []interface{}{},
+	})
+	if len(gotKo) == 0 || gotKo[0] != "ko-orig" {
+		t.Fatalf("auto Korean langs = %v, want ko-orig first", gotKo)
+	}
+
+	// 2. default en misses on Japanese video -> falls back to manual ja / auto ja-orig
+	gotJa := selectYouTubeSubtitleLanguages("en", "ja", map[string]interface{}{
+		"ja": []interface{}{},
+	}, map[string]interface{}{
+		"ja-orig": []interface{}{},
+	})
+	if len(gotJa) == 0 || gotJa[0] != "ja" {
+		t.Fatalf("default en fallback on Japanese video = %v, want ja first", gotJa)
+	}
+
+	// 3. auto prefers manual Chinese over auto ko-orig
+	gotZh := selectYouTubeSubtitleLanguages("auto", "ko", map[string]interface{}{
+		"zh-Hans": []interface{}{},
+	}, map[string]interface{}{
+		"ko-orig": []interface{}{},
+	})
+	if len(gotZh) == 0 || gotZh[0] != "zh-Hans" {
+		t.Fatalf("auto manual Chinese priority = %v, want zh-Hans first", gotZh)
+	}
+
+	// 4. explicit en matches en-orig when available
+	gotEn := selectYouTubeSubtitleLanguages("en", "en", nil, map[string]interface{}{
+		"en-orig": []interface{}{},
+		"en":      []interface{}{},
+	})
+	if len(gotEn) == 0 || gotEn[0] != "en-orig" {
+		t.Fatalf("explicit en match = %v, want en-orig first", gotEn)
+	}
+}
+
+func TestExtractSubtitleLanguageFromFilename(t *testing.T) {
+	base := "/tmp/video/youtube_captions"
+	if got := extractSubtitleLanguageFromFilename(base, "/tmp/video/youtube_captions.ko-orig.srt"); got != "ko-orig" {
+		t.Fatalf("got %q, want ko-orig", got)
+	}
+	if got := extractSubtitleLanguageFromFilename(base, "/tmp/video/youtube_captions.zh-Hans.srt"); got != "zh-Hans" {
+		t.Fatalf("got %q, want zh-Hans", got)
+	}
+}

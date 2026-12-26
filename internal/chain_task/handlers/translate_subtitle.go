@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/base"
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/manager"
@@ -128,6 +129,22 @@ func (t *TranslateSubtitle) Execute(context map[string]interface{}) bool {
 	var texts []string
 	for _, entry := range srtEntries {
 		texts = append(texts, entry.Text)
+	}
+
+	// 若源字幕本身已是中文（例如拉取到 YouTube 人工中文字幕），直接复用生成 zh.srt，避免重复翻译
+	if isPredominantlyChinese(texts) {
+		zhSRTPath := filepath.Join(t.StateManager.CurrentDir, "zh.srt")
+		if err := os.WriteFile(zhSRTPath, srtContent, 0644); err != nil {
+			t.App.Logger.Errorf("❌ 保存中文字幕失败: %v", err)
+			context["error"] = "保存中文字幕文件失败，请检查磁盘空间和文件权限"
+			return false
+		}
+		t.removeTranslationCheckpoint()
+		context["en_srt_path"] = enSRTPath
+		context["zh_srt_path"] = zhSRTPath
+		context["translated_count"] = len(texts)
+		t.App.Logger.Infof("✅ 检测到源字幕已是中文，直接保存为 %s（跳过翻译）", zhSRTPath)
+		return true
 	}
 
 	// 4. 执行并发翻译
@@ -548,7 +565,7 @@ func (t *TranslateSubtitle) translateGroupWithLLMProvider(provider string, texts
 	combinedText := strings.Join(texts, "\n###SENTENCE_BREAK###\n")
 
 	// 简化的系统提示
-	systemPrompt := fmt.Sprintf(`你是一个专业的视频字幕翻译专家。将给出的 %d 句英文字幕翻译成中文。
+	systemPrompt := fmt.Sprintf(`你是一个专业的视频字幕翻译专家。将给出的 %d 句外语字幕翻译成中文。
 
 翻译要求：
 1. 自然流畅：使用口语化表达，符合中文字幕习惯
@@ -927,6 +944,29 @@ func (t *TranslateSubtitle) getTranslationError(err error) string {
 }
 
 // maskAPIKey 隐藏API Key的敏感信息用于日志显示
+func isPredominantlyChinese(texts []string) bool {
+	var hanCount, kanaCount, hangulCount, latinCount int
+	for _, text := range texts {
+		for _, r := range text {
+			switch {
+			case unicode.Is(unicode.Han, r):
+				hanCount++
+			case unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r):
+				kanaCount++
+			case unicode.Is(unicode.Hangul, r):
+				hangulCount++
+			case unicode.Is(unicode.Latin, r):
+				latinCount++
+			}
+		}
+	}
+	total := hanCount + kanaCount + hangulCount + latinCount
+	if total < 6 || kanaCount > 0 || hangulCount > 0 {
+		return false
+	}
+	return float64(hanCount)/float64(total) >= 0.6
+}
+
 func maskAPIKey(apiKey string) string {
 	if apiKey == "" {
 		return ""

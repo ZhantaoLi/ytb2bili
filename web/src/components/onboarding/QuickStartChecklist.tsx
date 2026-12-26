@@ -60,6 +60,8 @@ interface VideosSummaryData {
 
 export default function QuickStartChecklist() {
   const [loading, setLoading] = useState(true);
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'unauthorized' | 'error'>('loading');
+  const [errorMessage, setErrorMessage] = useState('');
   const [expanded, setExpanded] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [initialized, setInitialized] = useState(false);
@@ -71,6 +73,7 @@ export default function QuickStartChecklist() {
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
+    setErrorMessage('');
     try {
       const [authRes, runtimeRes, videosRes] = await Promise.all([
         apiFetch('/auth/status'),
@@ -78,23 +81,43 @@ export default function QuickStartChecklist() {
         apiFetch('/videos?page=1&limit=1'),
       ]);
 
+      if (authRes.status === 401 || runtimeRes.status === 401 || videosRes.status === 401) {
+        setLoadState('unauthorized');
+        setInitialized(true);
+        return;
+      }
+
       const [authJson, runtimeJson, videosJson] = await Promise.all([
-        authRes.json().catch(() => ({})),
-        runtimeRes.json().catch(() => ({})),
-        videosRes.json().catch(() => ({})),
+        authRes.json().catch(() => null),
+        runtimeRes.json().catch(() => null),
+        videosRes.json().catch(() => null),
       ]);
+
+      if (
+        !authRes.ok ||
+        !runtimeRes.ok ||
+        authJson?.code !== 200 ||
+        runtimeJson?.code !== 200 ||
+        !runtimeJson?.data
+      ) {
+        setLoadState('error');
+        setErrorMessage('状态检测失败，请检查后端服务后重试');
+        setInitialized(true);
+        return;
+      }
 
       const authData: AuthStatusData | undefined = authJson?.data;
       const connected = Boolean(authData?.bilibili_connected);
       setBiliConnected(connected);
       setBiliName(authData?.bilibili_user?.name || authData?.bilibili_user?.mid || '');
 
-      const rtData: RuntimeStatusData | null = runtimeJson?.code === 200 ? runtimeJson.data : null;
+      const rtData: RuntimeStatusData = runtimeJson.data;
       setRuntime(rtData);
 
-      const vidData: VideosSummaryData | undefined = videosJson?.data;
+      const vidData: VideosSummaryData | undefined = videosRes.ok ? videosJson?.data : undefined;
       setVideoTotal(typeof vidData?.total === 'number' ? vidData.total : 0);
 
+      setLoadState('ready');
       if (!initialized) {
         const savedDismiss =
           typeof window !== 'undefined' && localStorage.getItem(DISMISS_STORAGE_KEY) === '1';
@@ -108,6 +131,8 @@ export default function QuickStartChecklist() {
         setInitialized(true);
       }
     } catch {
+      setLoadState('error');
+      setErrorMessage('无法连接后端状态接口，请检查服务是否正常运行');
       if (!initialized) {
         setInitialized(true);
       }
@@ -160,6 +185,37 @@ export default function QuickStartChecklist() {
 
   if (!initialized && loading) {
     return null;
+  }
+
+  if (loadState === 'unauthorized') {
+    return (
+      <div className="glass-panel rounded-2xl px-4 py-3 sm:px-5 flex items-center justify-between gap-3">
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+          <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+          登录状态已失效，请重新登录后查看运行环境状态
+        </span>
+      </div>
+    );
+  }
+
+  if (loadState === 'error') {
+    return (
+      <div className="glass-panel rounded-2xl px-4 py-3 sm:px-5 flex flex-wrap items-center justify-between gap-3">
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-700 dark:text-rose-300">
+          <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+          {errorMessage || '状态检测失败，请检查后端服务'}
+        </span>
+        <button
+          type="button"
+          onClick={loadStatus}
+          disabled={loading}
+          className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700/80 bg-white/70 dark:bg-zinc-800/70 px-2.5 py-1 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-50"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          重试检测
+        </button>
+      </div>
+    );
   }
 
   return (

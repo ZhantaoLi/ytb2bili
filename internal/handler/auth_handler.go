@@ -2,6 +2,8 @@ package handler
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"github.com/ZhantaoLi/ytb2bili/internal/core"
@@ -15,6 +17,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -113,9 +116,18 @@ func isForbiddenDefaultAdmin(username, password string) bool {
 }
 
 func NewAuthHandler(app *core.AppServer) *AuthHandler {
+	secretKey := strings.TrimSpace(app.Config.Auth.JWTSecret)
+	if secretKey == "" && strings.TrimSpace(app.Config.DataPath) != "" {
+		if persisted, err := loadOrCreateJWTSecret(app.Config.DataPath); err == nil && persisted != "" {
+			secretKey = persisted
+		} else if err != nil && app.Logger != nil {
+			app.Logger.Warnf("无法持久化自动生成的 JWT 密钥，将使用进程级临时密钥: %v", err)
+		}
+	}
+
 	// 初始化 JWT 管理器
 	jwtConfig := &auth.JWTConfig{
-		SecretKey:   app.Config.Auth.JWTSecret,
+		SecretKey:   secretKey,
 		ExpiryTime:  time.Duration(app.Config.Auth.JWTExpiration) * time.Hour,
 		RefreshTime: 30 * 24 * time.Hour,
 	}
@@ -126,6 +138,63 @@ func NewAuthHandler(app *core.AppServer) *AuthHandler {
 	}
 
 	return handler
+}
+
+func loadOrCreateJWTSecret(dataPath string) (string, error) {
+	secretsDir := filepath.Join(dataPath, "secrets")
+	keyPath := filepath.Join(secretsDir, "jwt_secret.key")
+
+	if data, err := os.ReadFile(keyPath); err == nil {
+		if existing := strings.TrimSpace(string(data)); existing != "" {
+			return existing, nil
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+
+	if err := os.MkdirAll(secretsDir, 0700); err != nil {
+		return "", err
+	}
+
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	secret := base64.StdEncoding.EncodeToString(raw)
+
+	tmpFile, err := os.CreateTemp(secretsDir, "jwt_secret-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmpFile.WriteString(secret + "\n"); err != nil {
+		_ = tmpFile.Close()
+		return "", err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(tmpPath, 0600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmpPath, keyPath); err != nil {
+		// Concurrent writer race: re-read if another caller created it first
+		if data, readErr := os.ReadFile(keyPath); readErr == nil {
+			if existing := strings.TrimSpace(string(data)); existing != "" {
+				return existing, nil
+			}
+		}
+		return "", err
+	}
+	cleanup = false
+	return secret, nil
 }
 
 // RegisterRoutes 注册认证相关路由
