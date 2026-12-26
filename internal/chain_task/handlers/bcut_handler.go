@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,6 +32,75 @@ const (
 	bcutSegmentSeconds = 600
 	bcutModelID        = "8"
 )
+
+var (
+	bcutHTTPClient              = &http.Client{Timeout: 30 * time.Second}
+	bcutQueryResultEndpoint     = APIQueryResult
+	bcutBaseBackoff             = 2 * time.Second
+	bcutMaxBackoff              = 30 * time.Second
+	bcutSegmentDelay            = 3 * time.Second
+	bcutMaxTransientQueryErrors = 5
+)
+
+type bcutRequestError struct {
+	StatusCode  int
+	ContentType string
+	Snippet     string
+	Retryable   bool
+	Err         error
+}
+
+func (e *bcutRequestError) Error() string {
+	if e.Err != nil && e.StatusCode == 0 {
+		return fmt.Sprintf("请求失败: %v", e.Err)
+	}
+	switch {
+	case e.StatusCode == http.StatusPreconditionFailed:
+		return fmt.Sprintf("B站必剪接口触发风控 (HTTP 412, content-type=%s)，请稍后重试或切换字幕来源", e.ContentType)
+	case e.StatusCode == http.StatusTooManyRequests:
+		return "B站必剪接口触发限流 (HTTP 429)，请稍后重试"
+	case e.StatusCode >= http.StatusInternalServerError:
+		return fmt.Sprintf("B站必剪服务暂时异常 (HTTP %d): %s", e.StatusCode, e.Snippet)
+	case e.StatusCode >= http.StatusOK && e.StatusCode < http.StatusMultipleChoices:
+		return fmt.Sprintf("B站必剪返回非 JSON 页面 (HTTP %d, content-type=%s): %s", e.StatusCode, e.ContentType, e.Snippet)
+	default:
+		return fmt.Sprintf("B站必剪 HTTP %d (%s): %s", e.StatusCode, e.ContentType, e.Snippet)
+	}
+}
+
+func (e *bcutRequestError) Unwrap() error {
+	return e.Err
+}
+
+func isBcutRetryableError(err error) bool {
+	var reqErr *bcutRequestError
+	if errors.As(err, &reqErr) {
+		return reqErr.Retryable
+	}
+	return false
+}
+
+func isBcut412Error(err error) bool {
+	var reqErr *bcutRequestError
+	if errors.As(err, &reqErr) {
+		return reqErr.StatusCode == http.StatusPreconditionFailed
+	}
+	return false
+}
+
+func bcutBackoffDuration(attempt int) time.Duration {
+	if bcutBaseBackoff <= 0 {
+		return 0
+	}
+	if attempt < 0 {
+		attempt = 0
+	}
+	d := bcutBaseBackoff << attempt
+	if bcutMaxBackoff > 0 && d > bcutMaxBackoff {
+		return bcutMaxBackoff
+	}
+	return d
+}
 
 // BcutHandler B站必剪语音转录处理器
 type BcutHandler struct {
@@ -399,6 +469,9 @@ func (h *BcutHandler) transcribeAudio(audioPath string) (map[string]interface{},
 	var combinedUtterances []interface{}
 	var language string
 	for i, segmentPath := range segmentPaths {
+		if i > 0 && bcutSegmentDelay > 0 {
+			time.Sleep(bcutSegmentDelay)
+		}
 		offsetMS := int64(i * bcutSegmentSeconds * 1000)
 		fmt.Printf("🎙️ B站必剪转录片段 %d/%d: %s\n", i+1, len(segmentPaths), filepath.Base(segmentPath))
 		result, err := h.transcribeAudioFile(segmentPath)
@@ -539,7 +612,7 @@ func (h *BcutHandler) requestUpload(fileSize int) error {
 		"model_id":         bcutModelID,
 	}
 
-	respData, err := h.makeRequest("POST", APIReqUpload, payload)
+	respData, err := h.makeRequestWithRetry("POST", APIReqUpload, payload, 3)
 	if err != nil {
 		return err
 	}
@@ -647,7 +720,7 @@ func (h *BcutHandler) commitUpload() error {
 		"model_id":   bcutModelID,
 	}
 
-	respData, err := h.makeRequest("POST", APICommitUpload, payload)
+	respData, err := h.makeRequestWithRetry("POST", APICommitUpload, payload, 3)
 	if err != nil {
 		return err
 	}
@@ -672,7 +745,7 @@ func (h *BcutHandler) createTask() error {
 		"model_id": bcutModelID,
 	}
 
-	respData, err := h.makeRequest("POST", APICreateTask, payload)
+	respData, err := h.makeRequestWithRetry("POST", APICreateTask, payload, 3)
 	if err != nil {
 		return err
 	}
@@ -708,18 +781,36 @@ func (h *BcutHandler) queryResult() (map[string]interface{}, error) {
 }
 
 func bcutQueryResultURL(taskID string) string {
-	return fmt.Sprintf("%s?model_id=%s&task_id=%s", APIQueryResult, bcutModelID, taskID)
+	return fmt.Sprintf("%s?model_id=%s&task_id=%s", bcutQueryResultEndpoint, bcutModelID, taskID)
 }
 
-// queryResultWithRetry 轮询查询结果
+// queryResultWithRetry 轮询查询结果（复用同一 taskID，对 412/429/5xx/临时网络错误做指数退避重试）
 func (h *BcutHandler) queryResultWithRetry(maxRetries int, interval time.Duration) (map[string]interface{}, error) {
-	fmt.Printf("🔄 开始查询转录结果，最多重试 %d 次...\n", maxRetries)
+	fmt.Printf("🔄 开始查询转录结果，最多轮询 %d 次...\n", maxRetries)
 
+	consecutiveTransientErrors := 0
 	for i := 0; i < maxRetries; i++ {
 		result, err := h.queryResult()
 		if err != nil {
-			return nil, err
+			if !isBcutRetryableError(err) {
+				return nil, err
+			}
+			consecutiveTransientErrors++
+			if consecutiveTransientErrors > bcutMaxTransientQueryErrors {
+				if isBcut412Error(err) {
+					return nil, fmt.Errorf("B站必剪接口持续触发风控 (HTTP 412)，请稍后重试或切换字幕来源: %w", err)
+				}
+				return nil, fmt.Errorf("查询转录结果连续失败 %d 次: %w", consecutiveTransientErrors, err)
+			}
+			backoff := bcutBackoffDuration(consecutiveTransientErrors - 1)
+			fmt.Printf("⚠️ 查询必剪结果遇到可重试错误 (%d/%d): %v，%v 后重试同一任务\n",
+				consecutiveTransientErrors, bcutMaxTransientQueryErrors, err, backoff)
+			if backoff > 0 {
+				time.Sleep(backoff)
+			}
+			continue
 		}
+		consecutiveTransientErrors = 0
 
 		stateFloat, ok := result["state"].(float64)
 		if !ok {
@@ -739,7 +830,9 @@ func (h *BcutHandler) queryResultWithRetry(maxRetries int, interval time.Duratio
 			return nil, fmt.Errorf("转录任务失败，错误代码: %s", errorCode)
 		default:
 			fmt.Printf("⏳ 转录处理中... state=%d (%d/%d)\n", state, i+1, maxRetries)
-			time.Sleep(interval)
+			if interval > 0 {
+				time.Sleep(interval)
+			}
 		}
 	}
 
@@ -748,7 +841,10 @@ func (h *BcutHandler) queryResultWithRetry(maxRetries int, interval time.Duratio
 
 // saveSubtitle 保存字幕文件
 func (h *BcutHandler) saveSubtitle(result map[string]interface{}) error {
-	resultJSON := result["result"].(string)
+	resultJSON, ok := result["result"].(string)
+	if !ok || strings.TrimSpace(resultJSON) == "" {
+		return fmt.Errorf("bcut 结果缺少有效的 result 字段")
+	}
 
 	var resultData map[string]interface{}
 	if err := json.Unmarshal([]byte(resultJSON), &resultData); err != nil {
@@ -776,16 +872,27 @@ func (h *BcutHandler) saveSubtitle(result map[string]interface{}) error {
 	defer outFile.Close()
 
 	// 写入SRT格式
-	for i, u := range utterances {
-		utterance := u.(map[string]interface{})
-		text := strings.TrimSpace(utterance["transcript"].(string))
+	seq := 0
+	for _, u := range utterances {
+		utterance, ok := u.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		rawText, _ := utterance["transcript"].(string)
+		text := strings.TrimSpace(rawText)
+		startFloat, okStart := utterance["start_time"].(float64)
+		endFloat, okEnd := utterance["end_time"].(float64)
+		if !okStart || !okEnd {
+			continue
+		}
+		seq++
 
 		// B站ASR返回的时间戳是毫秒，需要转换为秒
-		startTime := int64(utterance["start_time"].(float64))
-		endTime := int64(utterance["end_time"].(float64))
+		startTime := int64(startFloat)
+		endTime := int64(endFloat)
 
 		// SRT序号（从1开始）
-		fmt.Fprintf(outFile, "%d\n", i+1)
+		fmt.Fprintf(outFile, "%d\n", seq)
 
 		// SRT时间格式: HH:MM:SS,mmm --> HH:MM:SS,mmm
 		fmt.Fprintf(outFile, "%s --> %s\n",
@@ -804,8 +911,28 @@ func (h *BcutHandler) saveSubtitle(result map[string]interface{}) error {
 	return nil
 }
 
-// makeRequest 发起HTTP请求
-func (h *BcutHandler) makeRequest(method, url string, payload interface{}) (map[string]interface{}, error) {
+func (h *BcutHandler) makeRequestWithRetry(method, reqURL string, payload interface{}, maxRetries int) (map[string]interface{}, error) {
+	var lastErr error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if attempt > 0 {
+			if backoff := bcutBackoffDuration(attempt - 1); backoff > 0 {
+				time.Sleep(backoff)
+			}
+		}
+		respData, err := h.makeRequest(method, reqURL, payload)
+		if err == nil {
+			return respData, nil
+		}
+		lastErr = err
+		if !isBcutRetryableError(err) {
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
+
+// makeRequest 发起HTTP请求（检查 HTTP 状态码与 Content-Type，识别 412 风控页与非 JSON 响应）
+func (h *BcutHandler) makeRequest(method, reqURL string, payload interface{}) (map[string]interface{}, error) {
 	var body io.Reader
 
 	if payload != nil {
@@ -816,30 +943,59 @@ func (h *BcutHandler) makeRequest(method, url string, payload interface{}) (map[
 		body = bytes.NewReader(jsonData)
 	}
 
-	req, err := http.NewRequest(method, url, body)
+	req, err := http.NewRequest(method, reqURL, body)
 	if err != nil {
 		return nil, fmt.Errorf("创建请求失败: %v", err)
 	}
 
-	// 设置请求头
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "Bilibili/1.0.0 (https://www.bilibili.com)")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	req.Header.Set("Origin", "https://member.bilibili.com")
+	req.Header.Set("Referer", "https://member.bilibili.com/")
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := bcutHTTPClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("请求失败: %v", err)
+		return nil, &bcutRequestError{Retryable: true, Err: err}
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("读取响应失败: %v", err)
+		return nil, &bcutRequestError{Retryable: true, Err: fmt.Errorf("读取响应失败: %w", err)}
+	}
+
+	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	snippet := truncateBcutBodySnippet(respBody)
+
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		retryable := resp.StatusCode == http.StatusPreconditionFailed ||
+			resp.StatusCode == http.StatusTooManyRequests ||
+			resp.StatusCode >= http.StatusInternalServerError
+		return nil, &bcutRequestError{
+			StatusCode:  resp.StatusCode,
+			ContentType: contentType,
+			Snippet:     snippet,
+			Retryable:   retryable,
+		}
+	}
+
+	trimmed := bytes.TrimSpace(respBody)
+	if strings.Contains(strings.ToLower(contentType), "text/html") || bytes.HasPrefix(trimmed, []byte("<")) {
+		return nil, &bcutRequestError{
+			StatusCode:  resp.StatusCode,
+			ContentType: contentType,
+			Snippet:     snippet,
+			Retryable:   true,
+		}
 	}
 
 	var result map[string]interface{}
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("解析响应JSON失败: %v", err)
+		return nil, fmt.Errorf("解析响应JSON失败 (HTTP %d, content-type=%s): %v, snippet=%s", resp.StatusCode, contentType, err, snippet)
 	}
 
 	code, ok := result["code"].(float64)
@@ -848,10 +1004,19 @@ func (h *BcutHandler) makeRequest(method, url string, payload interface{}) (map[
 		if msg, ok := result["message"].(string); ok {
 			message = msg
 		}
-		return nil, fmt.Errorf("API错误 (code: %.0f): %s, response=%s", code, message, string(respBody))
+		return nil, fmt.Errorf("API错误 (code: %.0f): %s, response=%s", code, message, snippet)
 	}
 
 	return result, nil
+}
+
+func truncateBcutBodySnippet(body []byte) string {
+	s := strings.TrimSpace(string(body))
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 160 {
+		return s[:160] + "..."
+	}
+	return s
 }
 
 // formatSRTTimeFromMS 格式化毫秒时间为SRT格式 (HH:MM:SS,mmm)
