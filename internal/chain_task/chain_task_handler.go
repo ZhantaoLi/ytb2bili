@@ -72,22 +72,42 @@ func (h *ChainTaskHandler) SetUp() {
 			return
 		}
 
-		// 1. 优先处理重试的任务步骤
-		retrySteps, err := h.getRetrySteps()
-		if err != nil {
-			h.App.Logger.Errorf("查询重试步骤失败: %v", err)
-		} else if executableSteps := executableRetrySteps(retrySteps, h.App.Config.IsAutoUpload()); len(executableSteps) > 0 {
-			h.App.Logger.Infof("发现 %d 个待重试的步骤", len(executableSteps))
-			h.isRunning = true
-
-			// 执行重试步骤
+		// 1. 优先处理重试的任务步骤（单步成功后若自动续跑后续准备步骤，在同一轮内连续推进）
+		failedVideos := map[string]bool{}
+		ranAnyRetry := false
+		for pass := 0; pass < 8; pass++ {
+			retrySteps, err := h.getRetrySteps()
+			if err != nil {
+				h.App.Logger.Errorf("查询重试步骤失败: %v", err)
+				break
+			}
+			executableSteps := executableRetrySteps(retrySteps, h.App.Config.IsAutoUpload())
+			var batch []*model.TaskStep
 			for _, step := range executableSteps {
+				if !failedVideos[step.VideoID] {
+					batch = append(batch, step)
+				}
+			}
+			if len(batch) == 0 {
+				break
+			}
+
+			ranAnyRetry = true
+			h.isRunning = true
+			h.App.Logger.Infof("发现 %d 个待重试的步骤", len(batch))
+
+			for _, step := range batch {
+				if failedVideos[step.VideoID] {
+					continue
+				}
 				h.App.Logger.Infof("🔄 开始重试步骤: %s - %s", step.VideoID, step.StepName)
 				if err := h.RunSingleTaskStep(step.VideoID, step.StepName); err != nil {
 					h.App.Logger.Errorf("重试步骤失败: %v", err)
+					failedVideos[step.VideoID] = true
 				}
 			}
-
+		}
+		if ranAnyRetry {
 			return
 		}
 
@@ -428,8 +448,8 @@ func (h *ChainTaskHandler) RunSingleTaskStep(videoID, stepName string) error {
 		if err := h.TaskStepService.UpdateTaskStepResult(videoID, stepName, result); err != nil {
 			h.App.Logger.Errorf("更新任务步骤结果失败: %v", err)
 		}
-		if stepName != "上传到Bilibili" {
-			h.markVideoReadyForUploadIfPossible(savedVideo, stateManager.CurrentDir)
+		if !isVideoUploadStep && !isSubtitleUploadStep {
+			h.advancePreparationAfterStepSuccess(savedVideo, stateManager.CurrentDir)
 		}
 		h.App.Logger.Infof("任务步骤 %s 执行成功", stepName)
 	} else {
@@ -440,12 +460,47 @@ func (h *ChainTaskHandler) RunSingleTaskStep(videoID, stepName string) error {
 			_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "299")
 		} else if isSubtitleUploadStep {
 			_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "399")
+		} else if !isUploadedOrUploadingStatus(savedVideo.Status) && savedVideo.Status != "200" {
+			_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "999")
 		}
 		h.App.Logger.Errorf("任务步骤 %s 执行失败: %s", stepName, errorMsg)
 		return fmt.Errorf("任务执行失败: %s", errorMsg)
 	}
 
 	return nil
+}
+
+func (h *ChainTaskHandler) advancePreparationAfterStepSuccess(savedVideo *model.SavedVideo, currentDir string) {
+	if savedVideo == nil || isUploadedOrUploadingStatus(savedVideo.Status) {
+		return
+	}
+
+	useBcut := h.App != nil && h.App.Config != nil && h.App.Config.GetWhisperConfig().Enabled
+	nextStep, allPrepDone, err := h.TaskStepService.QueueNextPreparationStep(savedVideo.VideoID, useBcut)
+	if err != nil {
+		h.App.Logger.Warnf("检查后续准备步骤失败: %v", err)
+		h.markVideoReadyForUploadIfPossible(savedVideo, currentDir)
+		return
+	}
+
+	if nextStep != "" {
+		if savedVideo.Status == "999" || savedVideo.Status == "001" {
+			_ = h.updateSavedVideoStatus(savedVideo.ID, "002")
+		}
+		h.App.Logger.Infof("➡️ 准备步骤续跑：已自动将「%s」加入执行队列 (VideoID: %s)", nextStep, savedVideo.VideoID)
+		return
+	}
+
+	if allPrepDone {
+		if err := h.updateSavedVideoStatus(savedVideo.ID, "200"); err != nil {
+			h.App.Logger.Errorf("更新视频状态为准备上传失败: %v", err)
+			return
+		}
+		h.App.Logger.Infof("✅ 视频 %s 准备阶段步骤已全部完成，状态推进为 200", savedVideo.VideoID)
+		return
+	}
+
+	h.markVideoReadyForUploadIfPossible(savedVideo, currentDir)
 }
 
 func (h *ChainTaskHandler) buildSingleTaskStep(stepName string, stateManager *manager.StateManager) (types.Task, error) {

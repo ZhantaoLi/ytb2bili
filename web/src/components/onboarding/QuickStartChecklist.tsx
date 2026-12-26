@@ -381,7 +381,7 @@ export default function QuickStartChecklist() {
                 <Sparkles className="w-3.5 h-3.5 text-indigo-500 flex-shrink-0" />
                 <span>
                   <strong className="text-zinc-800 dark:text-zinc-200">可选高级项：</strong>
-                  翻译 API（DeepLX / OpenAI 兼容 / DeepSeek）与 AI 元数据（Gemini）默认无需配置，开箱即用免费 Bing→Google 翻译与原视频信息兜底。
+                  翻译 API（DeepLX / OpenAI 兼容 / DeepSeek）与 AI 元数据（Gemini）默认无需配置，开箱即用免费翻译（Google / MyMemory 自动回退）与原视频信息兜底。
                 </span>
                 <Link href="/settings?tab=ai" className="whitespace-nowrap text-indigo-600 dark:text-indigo-400 hover:underline">
                   按需配置

@@ -880,6 +880,10 @@ func (t *TranslateSubtitle) callDeepSeekAPI(systemPrompt, userPrompt string) (st
 
 // getTranslationError 将翻译错误转换为用户友好的错误信息
 func (t *TranslateSubtitle) getTranslationError(err error) string {
+	if freeErr, ok := isFreeProvidersError(err); ok {
+		return fmt.Sprintf("默认免费翻译源暂时不可用（%s），请稍后重试，或在「系统设置 → 翻译与 AI」配置 DeepLX / OpenAI 兼容 / DeepSeek", strings.Join(freeErr.Details, "; "))
+	}
+
 	errorStr := err.Error()
 
 	if strings.Contains(errorStr, "DeepSeek API Key 未配置") {
@@ -891,7 +895,7 @@ func (t *TranslateSubtitle) getTranslationError(err error) string {
 	}
 
 	if strings.Contains(errorStr, "429") || strings.Contains(errorStr, "rate limit") {
-		return "翻译失败：API调用频率过快，请稍后重试"
+		return "翻译失败：自配翻译 API 调用频率过快（429），请稍后重试"
 	}
 
 	if strings.Contains(errorStr, "insufficient_quota") || strings.Contains(errorStr, "quota") {

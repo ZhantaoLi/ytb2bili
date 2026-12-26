@@ -181,8 +181,7 @@ Docker 环境如需持久化 cookies、账号相关运行数据，建议额外�
 1. 已启用且配置完整的 DeepLX。
 2. 已启用且配置完整的 OpenAI 兼容接口。
 3. 已启用且配置完整的 DeepSeek。
-4. 免费 Bing 翻译。
-5. 免费 Google 回退。
+4. 免费 Google GTX 翻译（失败自动回退 MyMemory 与 Google Mobile）。
 
 元数据生成选择顺序：
 

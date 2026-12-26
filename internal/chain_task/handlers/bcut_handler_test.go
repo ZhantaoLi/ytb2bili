@@ -120,3 +120,83 @@ func TestBcutDownloadYouTubeSubtitleSkipsDouyinAndBilibili(t *testing.T) {
 		}
 	}
 }
+
+func TestPreferredYouTubeSubtitleLanguagesFor(t *testing.T) {
+	if got := strings.Join(preferredYouTubeSubtitleLanguagesFor("zh-CN"), ","); !strings.HasPrefix(got, "zh-Hans,zh-CN") {
+		t.Fatalf("zh langs = %q", got)
+	}
+	if got := strings.Join(preferredYouTubeSubtitleLanguagesFor("ja"), ","); !strings.HasPrefix(got, "ja-orig,ja") {
+		t.Fatalf("ja langs = %q", got)
+	}
+	if got := strings.Join(preferredYouTubeSubtitleLanguagesFor("en"), ","); got != "en-orig,en,en-US,en-GB" {
+		t.Fatalf("en langs = %q", got)
+	}
+}
+
+func TestBcutSaveSubtitleRejectsForeignLanguageChineseGibberish(t *testing.T) {
+	tmpDir := t.TempDir()
+	enSRT := filepath.Join(tmpDir, "en.srt")
+	task := &BcutHandler{
+		BaseTask: base.BaseTask{
+			StateManager: &manager.StateManager{
+				VideoID:     "dQw4w9WgXcQ",
+				CurrentDir:  tmpDir,
+				OriginalSRT: enSRT,
+			},
+		},
+		Language: "en",
+	}
+
+	result := map[string]interface{}{
+		"result": `{"language":"zh","utterances":[{"transcript":"哈喽我的朋友今天我们来看这个视频","start_time":0,"end_time":2000}]}`,
+	}
+	err := task.saveSubtitle(result)
+	if err == nil {
+		t.Fatal("expected saveSubtitle to reject Chinese Bcut output when expected language is en")
+	}
+	if !strings.Contains(err.Error(), "仅支持中文语音识别") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, statErr := os.Stat(enSRT); !os.IsNotExist(statErr) {
+		t.Fatalf("en.srt should not be written on language mismatch, statErr=%v", statErr)
+	}
+}
+
+func TestBcutSaveSubtitleAllowsChineseForZhOrDouyin(t *testing.T) {
+	cases := []struct {
+		name    string
+		videoID string
+		lang    string
+	}{
+		{"zh_youtube", "dQw4w9WgXcQ", "zh"},
+		{"auto_youtube", "dQw4w9WgXcQ", "auto"},
+		{"douyin_default_en", "dy_7400123456789012345", "en"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			outSRT := filepath.Join(tmpDir, "en.srt")
+			task := &BcutHandler{
+				BaseTask: base.BaseTask{
+					StateManager: &manager.StateManager{
+						VideoID:     tc.videoID,
+						CurrentDir:  tmpDir,
+						OriginalSRT: outSRT,
+					},
+				},
+				Language: tc.lang,
+			}
+			result := map[string]interface{}{
+				"result": `{"language":"zh","utterances":[{"transcript":"今天给大家分享一个实用技巧","start_time":0,"end_time":2000}]}`,
+			}
+			if err := task.saveSubtitle(result); err != nil {
+				t.Fatalf("saveSubtitle(%s) error = %v", tc.name, err)
+			}
+			data, err := os.ReadFile(outSRT)
+			if err != nil || !strings.Contains(string(data), "今天给大家分享一个实用技巧") {
+				t.Fatalf("expected subtitle written, err=%v data=%q", err, string(data))
+			}
+		})
+	}
+}

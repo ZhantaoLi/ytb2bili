@@ -486,7 +486,7 @@ func (s *TaskStepService) ResetAllRunningTasks() error {
 func (s *TaskStepService) GetPendingSteps() ([]*model.TaskStep, error) {
 	var steps []*model.TaskStep
 
-	// 使用 JOIN 查询，只获取未删除视频的待处理步骤
+	// 使用 JOIN 查询，只获取未删除视频的待处理步骤，按 step_order 保证同视频拓扑顺序
 	result := s.DB.Table("tb_task_steps").
 		Select("tb_task_steps.*").
 		Joins("INNER JOIN tb_saved_videos ON tb_task_steps.video_id = tb_saved_videos.video_id").
@@ -494,7 +494,7 @@ func (s *TaskStepService) GetPendingSteps() ([]*model.TaskStep, error) {
 		Where("(tb_task_steps.result_data = ? OR tb_task_steps.start_time IS NOT NULL)", retryRequestedResultData).
 		Where("tb_task_steps.deleted_at IS NULL").
 		Where("tb_saved_videos.deleted_at IS NULL").
-		Order("tb_task_steps.created_at ASC").
+		Order("tb_task_steps.created_at ASC, tb_task_steps.step_order ASC").
 		Find(&steps)
 
 	if result.Error != nil {
@@ -502,4 +502,109 @@ func (s *TaskStepService) GetPendingSteps() ([]*model.TaskStep, error) {
 	}
 
 	return steps, nil
+}
+
+// PreparationStepNames 返回当前配置下有效的准备阶段步骤（按顺序）。
+func PreparationStepNames(useBcut bool) []string {
+	subtitleStep := "生成字幕"
+	if useBcut {
+		subtitleStep = "B站必剪转录"
+	}
+	return []string{
+		"下载视频",
+		"分离音频",
+		subtitleStep,
+		"下载封面",
+		"翻译字幕",
+		"生成视频元数据",
+	}
+}
+
+func inactiveSubtitleBranchStepName(useBcut bool) string {
+	if useBcut {
+		return "生成字幕"
+	}
+	return "B站必剪转录"
+}
+
+// QueueNextPreparationStep 检查准备阶段步骤：若存在失败步骤则不自动推进；
+// 若存在后续 pending 准备步骤则将首个待执行步骤标记为待重试以自动续跑；
+// 若全部准备步骤均已 completed/skipped 则返回 allPrepDone=true。
+func (s *TaskStepService) QueueNextPreparationStep(videoID string, useBcut bool) (nextStep string, allPrepDone bool, err error) {
+	if err := s.InitTaskSteps(videoID); err != nil {
+		return "", false, err
+	}
+	_ = s.SkipTaskStepIfPending(videoID, inactiveSubtitleBranchStepName(useBcut), "subtitle branch not selected")
+
+	var steps []model.TaskStep
+	if err := s.DB.Where("video_id = ?", videoID).Find(&steps).Error; err != nil {
+		return "", false, err
+	}
+	byName := make(map[string]model.TaskStep, len(steps))
+	for _, st := range steps {
+		byName[st.StepName] = st
+	}
+
+	prepNames := PreparationStepNames(useBcut)
+	for _, name := range prepNames {
+		st, ok := byName[name]
+		if !ok {
+			continue
+		}
+		if st.Status == model.TaskStepStatusFailed {
+			return "", false, nil
+		}
+	}
+
+	for _, name := range prepNames {
+		st, ok := byName[name]
+		if !ok {
+			continue
+		}
+		if st.Status == model.TaskStepStatusCompleted || st.Status == model.TaskStepStatusSkipped {
+			continue
+		}
+		if st.Status == model.TaskStepStatusRunning {
+			return "", false, nil
+		}
+		if err := s.ResetTaskStep(videoID, name); err != nil {
+			return "", false, err
+		}
+		return name, false, nil
+	}
+
+	return "", true, nil
+}
+
+// ResumePreparationSteps 保留已 completed/skipped 的准备步骤，从首个 failed 或 pending 的准备步骤继续执行。
+func (s *TaskStepService) ResumePreparationSteps(videoID string, useBcut bool) (firstStep string, allPrepDone bool, err error) {
+	if err := s.InitTaskSteps(videoID); err != nil {
+		return "", false, err
+	}
+	_ = s.SkipTaskStepIfPending(videoID, inactiveSubtitleBranchStepName(useBcut), "subtitle branch not selected")
+
+	var steps []model.TaskStep
+	if err := s.DB.Where("video_id = ?", videoID).Find(&steps).Error; err != nil {
+		return "", false, err
+	}
+	byName := make(map[string]model.TaskStep, len(steps))
+	for _, st := range steps {
+		byName[st.StepName] = st
+	}
+
+	for _, name := range PreparationStepNames(useBcut) {
+		st, ok := byName[name]
+		if !ok {
+			continue
+		}
+		if st.Status == model.TaskStepStatusCompleted || st.Status == model.TaskStepStatusSkipped {
+			continue
+		}
+		if err := s.ResetTaskStep(videoID, name); err != nil {
+			return "", false, err
+		}
+		return name, false, nil
+	}
+
+	return "", true, nil
 }

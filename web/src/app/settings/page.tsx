@@ -881,15 +881,18 @@ export default function SettingsPage() {
                     onChange={(v) => setWhisper((s) => ({ ...s, enabled: v }))}
                   />
                 </div>
-                <div className="max-w-sm">
+                <div className="max-w-lg">
                   <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">默认语言</label>
                   <input
                     type="text"
                     value={whisper.language}
                     onChange={(e) => setWhisper((s) => ({ ...s, language: e.target.value }))}
-                    className="w-full rounded-lg px-3 py-2 text-sm form-input"
+                    className="w-full max-w-sm rounded-lg px-3 py-2 text-sm form-input"
                     placeholder="en"
                   />
+                  <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    用于优先拉取对应语种的 YouTube 原生字幕；回退的 B 站必剪 ASR 仅支持中文语音识别，外语视频缺失 YouTube 字幕时会自动拦截疑似中文空耳结果。
+                  </p>
                 </div>
                 <div className="flex justify-end">
                   <button

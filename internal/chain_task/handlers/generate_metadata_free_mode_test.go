@@ -3,7 +3,6 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -116,46 +115,25 @@ func TestGenerateMetadataFreeFallbackPersistsOriginalMetadata(t *testing.T) {
 
 func TestGenerateMetadataFreeFallbackTranslatesOriginalMetadataToChinese(t *testing.T) {
 	originalHTTPClient := freeTranslateHTTPClient
-	originalBingAuthEndpoint := freeBingAuthEndpoint
-	originalBingTranslateEndpoint := freeBingTranslateEndpoint
-	originalGoogleTranslateURL := freeGoogleTranslateURL
 	defer func() {
 		freeTranslateHTTPClient = originalHTTPClient
-		freeBingAuthEndpoint = originalBingAuthEndpoint
-		freeBingTranslateEndpoint = originalBingTranslateEndpoint
-		freeGoogleTranslateURL = originalGoogleTranslateURL
 	}()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/auth":
-			_, _ = w.Write([]byte("test-token"))
-		case "/translate":
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Fatalf("read translate request: %v", err)
+		case "/gtx":
+			q := r.URL.Query().Get("q")
+			lines := strings.Split(q, "\n")
+			translatedLines := make([]string, len(lines))
+			for i, line := range lines {
+				translatedLines[i] = fakeMetadataTranslation(line)
 			}
-			var req []map[string]string
-			if err := json.Unmarshal(body, &req); err != nil {
-				t.Fatalf("decode translate request: %v", err)
-			}
-
-			type translation struct {
-				Text string `json:"text"`
-			}
-			type item struct {
-				Translations []translation `json:"translations"`
-			}
-
-			resp := make([]item, 0, len(req))
-			for _, entry := range req {
-				resp = append(resp, item{Translations: []translation{{Text: fakeMetadataTranslation(entry["Text"])}}})
-			}
-
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(resp); err != nil {
-				t.Fatalf("encode translate response: %v", err)
-			}
+			_ = json.NewEncoder(w).Encode([]interface{}{
+				[]interface{}{
+					[]interface{}{strings.Join(translatedLines, "\n"), q},
+				},
+			})
 		default:
 			http.NotFound(w, r)
 		}
@@ -163,9 +141,7 @@ func TestGenerateMetadataFreeFallbackTranslatesOriginalMetadataToChinese(t *test
 	defer server.Close()
 
 	freeTranslateHTTPClient = server.Client()
-	freeBingAuthEndpoint = server.URL + "/auth"
-	freeBingTranslateEndpoint = server.URL + "/translate"
-	freeGoogleTranslateURL = server.URL + "/google"
+	restoreFreeTranslateEndpoints(t, server.URL+"/gtx", server.URL+"/mymemory", server.URL+"/google")
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
@@ -366,56 +342,33 @@ func setupFakeFreeMetadataTranslator(t *testing.T) func() {
 	t.Helper()
 
 	originalHTTPClient := freeTranslateHTTPClient
-	originalBingAuthEndpoint := freeBingAuthEndpoint
-	originalBingTranslateEndpoint := freeBingTranslateEndpoint
-	originalGoogleTranslateURL := freeGoogleTranslateURL
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/auth":
-			_, _ = w.Write([]byte("test-token"))
-		case "/translate":
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Fatalf("read translate request: %v", err)
+		case "/gtx":
+			q := r.URL.Query().Get("q")
+			lines := strings.Split(q, "\n")
+			translatedLines := make([]string, len(lines))
+			for i, line := range lines {
+				translatedLines[i] = fakeMetadataTranslation(line)
 			}
-			var req []map[string]string
-			if err := json.Unmarshal(body, &req); err != nil {
-				t.Fatalf("decode translate request: %v", err)
-			}
-
-			type translation struct {
-				Text string `json:"text"`
-			}
-			type item struct {
-				Translations []translation `json:"translations"`
-			}
-
-			resp := make([]item, 0, len(req))
-			for _, entry := range req {
-				resp = append(resp, item{Translations: []translation{{Text: fakeMetadataTranslation(entry["Text"])}}})
-			}
-
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(resp); err != nil {
-				t.Fatalf("encode translate response: %v", err)
-			}
+			_ = json.NewEncoder(w).Encode([]interface{}{
+				[]interface{}{
+					[]interface{}{strings.Join(translatedLines, "\n"), q},
+				},
+			})
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 
 	freeTranslateHTTPClient = server.Client()
-	freeBingAuthEndpoint = server.URL + "/auth"
-	freeBingTranslateEndpoint = server.URL + "/translate"
-	freeGoogleTranslateURL = server.URL + "/google"
+	restoreFreeTranslateEndpoints(t, server.URL+"/gtx", server.URL+"/mymemory", server.URL+"/google")
 
 	return func() {
 		server.Close()
 		freeTranslateHTTPClient = originalHTTPClient
-		freeBingAuthEndpoint = originalBingAuthEndpoint
-		freeBingTranslateEndpoint = originalBingTranslateEndpoint
-		freeGoogleTranslateURL = originalGoogleTranslateURL
 	}
 }
 

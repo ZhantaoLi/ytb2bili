@@ -62,6 +62,7 @@ func (h *VideoHandler) RegisterRoutes(api *gin.RouterGroup) {
 		video.POST("/batch-delete", h.batchDeleteVideos)
 		video.GET("/:id", h.getVideoDetail)
 		video.DELETE("/:id", h.deleteVideo)
+		video.POST("/:id/retry", h.retryVideo)
 		video.POST("/:id/steps/:stepName/retry", h.retryTaskStep)
 		video.GET("/:id/files", h.getVideoFiles)
 		video.GET("/:id/files/:filename", h.serveVideoFile)
@@ -331,6 +332,10 @@ func (h *VideoHandler) retryTaskStep(c *gin.Context) {
 		return
 	}
 
+	if savedVideo.Status == "999" && stepName != "上传到Bilibili" && stepName != "上传字幕到Bilibili" {
+		_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "002")
+	}
+
 	h.App.Logger.Infof("✅ 任务步骤 %s 已重置为待执行状态，等待调度器处理", stepName)
 
 	c.JSON(http.StatusOK, VideoListResponse{
@@ -341,6 +346,93 @@ func (h *VideoHandler) retryTaskStep(c *gin.Context) {
 			"step_name": stepName,
 			"status":    "pending",
 			"message":   "任务已重置，将在下次调度时重新执行",
+		},
+	})
+}
+
+// retryVideo 从首个失败或未完成的步骤继续执行任务（支持 999 准备阶段断点续跑、299 视频重传、399 字幕重传）
+func (h *VideoHandler) retryVideo(c *gin.Context) {
+	idStr := c.Param("id")
+
+	var savedVideo *model.SavedVideo
+	var err error
+	if id, parseErr := strconv.ParseUint(idStr, 10, 32); parseErr == nil {
+		savedVideo, err = h.SavedVideoService.GetByID(uint(id))
+	} else {
+		savedVideo, err = h.SavedVideoService.GetVideoByVideoID(idStr)
+	}
+
+	if err != nil {
+		c.JSON(http.StatusNotFound, VideoListResponse{
+			Code:    404,
+			Message: "视频不存在",
+		})
+		return
+	}
+
+	if isRunningStatus(savedVideo.Status) {
+		c.JSON(http.StatusBadRequest, VideoListResponse{
+			Code:    400,
+			Message: fmt.Sprintf("当前状态 %s 为运行中或待调度状态，无需重试", savedVideo.Status),
+		})
+		return
+	}
+
+	if savedVideo.Status == "299" {
+		h.manualUploadVideo(c)
+		return
+	}
+	if savedVideo.Status == "399" {
+		h.manualUploadSubtitle(c)
+		return
+	}
+
+	useBcut := h.App != nil && h.App.Config != nil && h.App.Config.GetWhisperConfig().Enabled
+	firstStep, allPrepDone, err := h.TaskStepService.ResumePreparationSteps(savedVideo.VideoID, useBcut)
+	if err != nil {
+		h.App.Logger.Errorf("续跑准备阶段失败: %v", err)
+		c.JSON(http.StatusInternalServerError, VideoListResponse{
+			Code:    500,
+			Message: "触发任务续跑失败: " + err.Error(),
+		})
+		return
+	}
+
+	if allPrepDone {
+		if err := h.SavedVideoService.UpdateStatus(savedVideo.ID, "200"); err != nil {
+			c.JSON(http.StatusInternalServerError, VideoListResponse{
+				Code:    500,
+				Message: "更新视频状态失败: " + err.Error(),
+			})
+			return
+		}
+		c.JSON(http.StatusOK, VideoListResponse{
+			Code:    200,
+			Message: "所有准备步骤已完成，状态已更新为准备就绪",
+			Data: gin.H{
+				"video_id": savedVideo.VideoID,
+				"status":   "200",
+			},
+		})
+		return
+	}
+
+	if err := h.SavedVideoService.UpdateStatus(savedVideo.ID, "002"); err != nil {
+		c.JSON(http.StatusInternalServerError, VideoListResponse{
+			Code:    500,
+			Message: "更新视频状态失败: " + err.Error(),
+		})
+		return
+	}
+
+	h.App.Logger.Infof("🔄 用户触发任务断点续跑: %s，从「%s」继续执行", savedVideo.VideoID, firstStep)
+	c.JSON(http.StatusOK, VideoListResponse{
+		Code:    200,
+		Message: fmt.Sprintf("已从「%s」继续执行准备流程", firstStep),
+		Data: gin.H{
+			"video_id":  savedVideo.VideoID,
+			"step_name": firstStep,
+			"status":    "002",
 		},
 	})
 }

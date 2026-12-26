@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -8,9 +9,13 @@ import (
 	"testing"
 
 	"github.com/ZhantaoLi/ytb2bili/internal/core"
+	"github.com/ZhantaoLi/ytb2bili/internal/core/services"
 	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
+	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
 
 func TestRunningStatusIncludesQueuedAndSchedulerStatuses(t *testing.T) {
@@ -214,5 +219,75 @@ func newTestVideoHandler(t *testing.T, fileUpDir string) *VideoHandler {
 				Logger: zap.NewNop().Sugar(),
 			},
 		},
+	}
+}
+
+func TestRetryVideoEndpointResumesFailedPreparationAndAdvancesCompleted(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := db.AutoMigrate(&model.SavedVideo{}, &model.TaskStep{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	cfg := types.NewDefaultConfig()
+	cfg.FileUpDir = t.TempDir()
+	cfg.WhisperConfig = &types.WhisperConfig{Enabled: true}
+	app := core.NewServer(cfg, zap.NewNop().Sugar())
+	app.Init(db)
+
+	savedSvc := services.NewSavedVideoService(db)
+	stepSvc := services.NewTaskStepService(db)
+	vh := NewVideoHandler(app, savedSvc, stepSvc)
+	vh.RegisterRoutes(app.Engine.Group("/api/v1"))
+
+	video := &model.SavedVideo{
+		VideoID: "retry-ep-1",
+		URL:     "https://www.youtube.com/watch?v=retry-ep-1",
+		Status:  "999",
+	}
+	if err := db.Create(video).Error; err != nil {
+		t.Fatalf("create video: %v", err)
+	}
+	_ = stepSvc.InitTaskSteps(video.VideoID)
+	for _, s := range []string{"下载视频", "分离音频", "B站必剪转录", "下载封面"} {
+		_ = stepSvc.UpdateTaskStepStatus(video.VideoID, s, model.TaskStepStatusCompleted)
+	}
+	_ = stepSvc.UpdateTaskStepStatus(video.VideoID, "翻译字幕", model.TaskStepStatusFailed, "mock fail")
+
+	// 1. Retry failed video -> resumes from 翻译字幕 and moves status to 002
+	rec := httptest.NewRecorder()
+	app.Engine.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/videos/retry-ep-1/retry", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /retry status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Code int                    `json:"code"`
+		Data map[string]interface{} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.Data["step_name"] != "翻译字幕" || resp.Data["status"] != "002" {
+		t.Fatalf("unexpected retry response: %+v", resp.Data)
+	}
+
+	// 2. If all preparation steps are already completed while status=999 -> advances directly to 200
+	_ = savedSvc.UpdateStatus(video.ID, "999")
+	_ = stepSvc.UpdateTaskStepStatus(video.VideoID, "翻译字幕", model.TaskStepStatusCompleted)
+	_ = stepSvc.UpdateTaskStepStatus(video.VideoID, "生成视频元数据", model.TaskStepStatusCompleted)
+
+	rec2 := httptest.NewRecorder()
+	app.Engine.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/v1/videos/retry-ep-1/retry", nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("POST /retry (all done) status = %d, body = %s", rec2.Code, rec2.Body.String())
+	}
+	var refreshed model.SavedVideo
+	_ = db.First(&refreshed, video.ID).Error
+	if refreshed.Status != "200" {
+		t.Fatalf("refreshed status = %q, want 200", refreshed.Status)
 	}
 }

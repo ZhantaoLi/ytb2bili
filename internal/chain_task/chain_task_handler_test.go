@@ -258,6 +258,113 @@ func containsDownloadImgHandler(expr ast.Expr) bool {
 	return found
 }
 
+func TestAdvancePreparationAfterStepSuccessQueuesNextAndMarksReady(t *testing.T) {
+	db := newChainTaskTestDB(t)
+	video := model.SavedVideo{
+		BaseModel: model.BaseModel{CreatedAt: time.Now(), UpdatedAt: time.Now()},
+		VideoID:   "resume-video-1",
+		URL:       "https://www.youtube.com/watch?v=resume-video-1",
+		Status:    "999",
+	}
+	if err := db.Create(&video).Error; err != nil {
+		t.Fatalf("create video: %v", err)
+	}
+
+	stepSvc := services.NewTaskStepService(db)
+	if err := stepSvc.InitTaskSteps(video.VideoID); err != nil {
+		t.Fatalf("init steps: %v", err)
+	}
+	// Completed steps 1..6 (except inactive 生成字幕 skipped), step 7 pending
+	for _, name := range []string{"下载视频", "分离音频", "B站必剪转录", "下载封面", "翻译字幕"} {
+		if err := stepSvc.UpdateTaskStepStatus(video.VideoID, name, model.TaskStepStatusCompleted); err != nil {
+			t.Fatalf("complete %s: %v", name, err)
+		}
+	}
+	_ = stepSvc.SkipTaskStepIfPending(video.VideoID, "生成字幕", "subtitle branch not selected")
+
+	cfg := types.NewDefaultConfig()
+	cfg.WhisperConfig = &types.WhisperConfig{Enabled: true}
+	handler := &ChainTaskHandler{
+		App:               &core.AppServer{Config: cfg, Logger: zap.NewNop().Sugar()},
+		SavedVideoService: services.NewSavedVideoService(db),
+		TaskStepService:   stepSvc,
+		Db:                db,
+	}
+
+	// After 翻译字幕 finishes, 生成视频元数据 should be auto-queued and video status -> 002
+	handler.advancePreparationAfterStepSuccess(&video, t.TempDir())
+
+	pending, err := stepSvc.GetPendingSteps()
+	if err != nil {
+		t.Fatalf("GetPendingSteps() error = %v", err)
+	}
+	if len(pending) != 1 || pending[0].StepName != "生成视频元数据" {
+		t.Fatalf("expected 生成视频元数据 queued next, got %#v", pending)
+	}
+	var refreshed model.SavedVideo
+	_ = db.First(&refreshed, video.ID).Error
+	if refreshed.Status != "002" {
+		t.Fatalf("video status = %q, want 002 while continuing preparation", refreshed.Status)
+	}
+
+	// Complete 生成视频元数据 -> status should advance to 200
+	if err := stepSvc.UpdateTaskStepStatus(video.VideoID, "生成视频元数据", model.TaskStepStatusCompleted); err != nil {
+		t.Fatalf("complete metadata: %v", err)
+	}
+	handler.advancePreparationAfterStepSuccess(&refreshed, t.TempDir())
+	_ = db.First(&refreshed, video.ID).Error
+	if refreshed.Status != "200" {
+		t.Fatalf("video status = %q, want 200 after all preparation steps completed", refreshed.Status)
+	}
+}
+
+func TestResumePreparationStepsSkipsCompletedSteps(t *testing.T) {
+	db := newChainTaskTestDB(t)
+	video := model.SavedVideo{
+		BaseModel: model.BaseModel{CreatedAt: time.Now(), UpdatedAt: time.Now()},
+		VideoID:   "resume-video-2",
+		URL:       "https://www.youtube.com/watch?v=resume-video-2",
+		Status:    "999",
+	}
+	if err := db.Create(&video).Error; err != nil {
+		t.Fatalf("create video: %v", err)
+	}
+
+	stepSvc := services.NewTaskStepService(db)
+	if err := stepSvc.InitTaskSteps(video.VideoID); err != nil {
+		t.Fatalf("init steps: %v", err)
+	}
+	for _, name := range []string{"下载视频", "分离音频", "B站必剪转录", "下载封面"} {
+		if err := stepSvc.UpdateTaskStepStatus(video.VideoID, name, model.TaskStepStatusCompleted); err != nil {
+			t.Fatalf("complete %s: %v", name, err)
+		}
+	}
+	if err := stepSvc.UpdateTaskStepStatus(video.VideoID, "翻译字幕", model.TaskStepStatusFailed, "mock failure"); err != nil {
+		t.Fatalf("fail translate: %v", err)
+	}
+
+	firstStep, allDone, err := stepSvc.ResumePreparationSteps(video.VideoID, true)
+	if err != nil {
+		t.Fatalf("ResumePreparationSteps() error = %v", err)
+	}
+	if allDone {
+		t.Fatal("allDone = true, want false")
+	}
+	if firstStep != "翻译字幕" {
+		t.Fatalf("firstStep = %q, want 翻译字幕", firstStep)
+	}
+
+	// Earlier completed steps must remain completed
+	dlStep, _ := stepSvc.GetTaskStepByName(video.VideoID, "下载视频")
+	if dlStep.Status != model.TaskStepStatusCompleted {
+		t.Fatalf("下载视频 status = %q, want completed (preserved)", dlStep.Status)
+	}
+	pending, _ := stepSvc.GetPendingSteps()
+	if len(pending) != 1 || pending[0].StepName != "翻译字幕" {
+		t.Fatalf("expected only 翻译字幕 queued, got %#v", pending)
+	}
+}
+
 func isSelectorCallExpr(expr ast.Expr, name string) bool {
 	call, ok := expr.(*ast.CallExpr)
 	return ok && isSelectorCall(call, name)

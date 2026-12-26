@@ -187,7 +187,7 @@ Subtitle translation provider order:
 1. DeepLX if enabled and configured.
 2. OpenAI-compatible API if enabled and complete.
 3. DeepSeek if enabled and configured.
-4. Free Bing translation.
+4. Free Google GTX translation, with MyMemory and Google Mobile fallback.
 5. Free Google fallback.
 
 Metadata provider order:

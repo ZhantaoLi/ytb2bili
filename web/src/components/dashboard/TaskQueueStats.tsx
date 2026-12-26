@@ -42,6 +42,8 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
   const [isDetailLoading, setIsDetailLoading] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [deleteError, setDeleteError] = useState('');
+  const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [retryingVideoId, setRetryingVideoId] = useState<number | null>(null);
   const [mounted, setMounted] = useState(false);
   const itemsPerPage = 10;
 
@@ -151,19 +153,46 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
   };
 
   const handleRetryStep = async (videoId: number, stepName: string) => {
+    setActionMessage(null);
     try {
       const response = await apiFetch(`/videos/${videoId}/steps/${encodeURIComponent(stepName)}/retry`, {
         method: 'POST',
       });
       const data = await response.json();
       if (data.code === 200 || data.code === 0) {
-        // 刷新详情而不是折叠面板
-        await fetchVideoDetails(videoId);
+        setActionMessage({ type: 'success', text: data.message || `已加入重试队列：${stepName}` });
+        await Promise.all([fetchVideos(), fetchVideoDetails(videoId)]);
       } else {
-        console.error('Failed to retry step:', data.message);
+        setActionMessage({ type: 'error', text: data.message || '重试步骤失败' });
       }
     } catch (error) {
       console.error('Error retrying step:', error);
+      setActionMessage({ type: 'error', text: '重试请求失败，请检查后端服务' });
+    }
+  };
+
+  const handleRetryVideo = async (video: Video) => {
+    setRetryingVideoId(video.id);
+    setActionMessage(null);
+    try {
+      const response = await apiFetch(`/videos/${video.id}/retry`, {
+        method: 'POST',
+      });
+      const data = await response.json();
+      if (data.code === 200 || data.code === 0) {
+        setActionMessage({ type: 'success', text: data.message || '已触发任务继续执行' });
+        await fetchVideos();
+        if (expandedVideoId === video.id) {
+          await fetchVideoDetails(video.id);
+        }
+      } else {
+        setActionMessage({ type: 'error', text: data.message || '重试任务失败' });
+      }
+    } catch (error) {
+      console.error('Error retrying video:', error);
+      setActionMessage({ type: 'error', text: '重试请求失败，请检查后端服务' });
+    } finally {
+      setRetryingVideoId(null);
     }
   };
   
@@ -282,6 +311,26 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
         </div>
       </div>
 
+      {/* 操作反馈 */}
+      {actionMessage && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs md:text-sm ${
+            actionMessage.type === 'success'
+              ? 'border-emerald-200 bg-emerald-50/90 text-emerald-800 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300'
+              : 'border-rose-200 bg-rose-50/90 text-rose-800 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-300'
+          }`}
+        >
+          <span>{actionMessage.text}</span>
+          <button
+            type="button"
+            onClick={() => setActionMessage(null)}
+            className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* 标签页 */}
       <div className="border-b border-gray-200 dark:border-zinc-800/80">
         <div className="flex space-x-4 md:space-x-8 overflow-x-auto whitespace-nowrap scrollbar-hide pb-1">
@@ -363,8 +412,22 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
                           </div>
                         </div>
                         <div className="flex items-center justify-end space-x-2 sm:ml-4 flex-shrink-0">
+                          {['999', '299', '399'].includes(video.status) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleRetryVideo(video);
+                              }}
+                              disabled={retryingVideoId === video.id}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 md:px-3.5 md:py-2 text-xs md:text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors disabled:opacity-50"
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 ${retryingVideoId === video.id ? 'animate-spin' : ''}`} />
+                              <span>{video.status === '999' ? '继续执行' : '重试'}</span>
+                            </button>
+                          )}
                           <button
-                            className="px-3 py-1.5 md:px-4 md:py-2 text-xs md:text-sm text-blue-600 hover:bg-blue-50 rounded transition-colors"
+                            className="px-3 py-1.5 md:px-4 md:py-2 text-xs md:text-sm text-blue-600 hover:bg-blue-50 dark:hover:bg-white/[0.06] rounded transition-colors"
                           >
                             {expandedVideoId === video.id ? '收起详情' : '查看详情'}
                           </button>

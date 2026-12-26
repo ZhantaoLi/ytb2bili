@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/base"
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/manager"
@@ -104,7 +105,7 @@ func (h *BcutHandler) Execute(context map[string]interface{}) bool {
 	}
 
 	fmt.Printf("📝 使用 B站必剪 转录: %s\n", audioPath)
-	fmt.Printf("   语言: %s\n", h.Language)
+	fmt.Printf("   期望语言: %s（注意：B站必剪 ASR model_id=%s 仅支持中文语音识别，不支持外语 language 参数）\n", h.Language, bcutModelID)
 
 	result, err := h.transcribeAudio(audioPath)
 	if err != nil {
@@ -174,7 +175,83 @@ func buildYouTubeSubtitleCommand(options youtubeSubtitleCommandOptions) []string
 }
 
 func preferredYouTubeSubtitleLanguages() []string {
-	return []string{"en-orig", "en", "en-US", "en-GB"}
+	return preferredYouTubeSubtitleLanguagesFor("en")
+}
+
+func preferredYouTubeSubtitleLanguagesFor(lang string) []string {
+	base := normalizeSubtitleLangBase(lang)
+	switch base {
+	case "", "auto", "en":
+		return []string{"en-orig", "en", "en-US", "en-GB"}
+	case "zh":
+		return []string{"zh-Hans", "zh-CN", "zh-Hant", "zh", "en-orig", "en"}
+	default:
+		return []string{base + "-orig", base, "en-orig", "en"}
+	}
+}
+
+func normalizeSubtitleLangBase(lang string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(lang))
+	if trimmed == "" {
+		return ""
+	}
+	if idx := strings.IndexAny(trimmed, "-_"); idx > 0 {
+		return trimmed[:idx]
+	}
+	return trimmed
+}
+
+func detectBcutLanguageMismatch(expectedLang, videoID string, resultData map[string]interface{}) (bool, string) {
+	base := normalizeSubtitleLangBase(expectedLang)
+	if base == "" || base == "auto" || base == "zh" {
+		return false, ""
+	}
+	if strings.HasPrefix(videoID, "dy_") || strings.HasPrefix(videoID, "BV") {
+		return false, ""
+	}
+
+	detectedLang := ""
+	if rawLang, ok := resultData["language"].(string); ok {
+		detectedLang = normalizeSubtitleLangBase(rawLang)
+	}
+
+	utterances, _ := resultData["utterances"].([]interface{})
+	var hanCount, kanaCount, latinCount int
+	for _, u := range utterances {
+		m, ok := u.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		text, _ := m["transcript"].(string)
+		for _, r := range text {
+			switch {
+			case unicode.Is(unicode.Han, r):
+				hanCount++
+			case unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r):
+				kanaCount++
+			case unicode.Is(unicode.Latin, r):
+				latinCount++
+			}
+		}
+	}
+
+	totalScript := hanCount + kanaCount + latinCount
+	if totalScript < 6 {
+		return false, ""
+	}
+	hanRatio := float64(hanCount) / float64(totalScript)
+
+	if base == "ja" {
+		if detectedLang == "zh" || (kanaCount == 0 && hanRatio >= 0.6) {
+			return true, fmt.Sprintf("expected=%s detected=%q han=%d kana=%d latin=%d", base, detectedLang, hanCount, kanaCount, latinCount)
+		}
+		return false, ""
+	}
+
+	if detectedLang == "zh" || hanRatio >= 0.5 {
+		return true, fmt.Sprintf("expected=%s detected=%q han=%d latin=%d", base, detectedLang, hanCount, latinCount)
+	}
+	return false, ""
 }
 
 func (h *BcutHandler) downloadYouTubeSubtitle(context map[string]interface{}) (bool, error) {
@@ -198,7 +275,7 @@ func (h *BcutHandler) downloadYouTubeSubtitle(context map[string]interface{}) (b
 	}
 
 	videoURL := downloadTask.getVideoURL()
-	languages := preferredYouTubeSubtitleLanguages()
+	languages := preferredYouTubeSubtitleLanguagesFor(h.Language)
 	outputBase := filepath.Join(h.StateManager.CurrentDir, "youtube_captions")
 	proxyCfg := h.App.Config.GetProxyConfig()
 	proxyURL := proxyCfg.ProxyHost
@@ -681,6 +758,14 @@ func (h *BcutHandler) saveSubtitle(result map[string]interface{}) error {
 	utterances, ok := resultData["utterances"].([]interface{})
 	if !ok {
 		return fmt.Errorf("未找到utterances数据")
+	}
+
+	videoID := ""
+	if h.StateManager != nil {
+		videoID = h.StateManager.VideoID
+	}
+	if mismatch, detail := detectBcutLanguageMismatch(h.Language, videoID, resultData); mismatch {
+		return fmt.Errorf("B站必剪 ASR 仅支持中文语音识别（不支持 language=%s，%s），且未能获取到 YouTube 原生字幕，已拦截疑似中文空耳结果写入 %s；请检查 YouTube Cookies 以拉取原生字幕，或将默认语言调整为 zh", h.Language, detail, filepath.Base(h.StateManager.OriginalSRT))
 	}
 
 	// 创建SRT文件

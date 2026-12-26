@@ -16,36 +16,35 @@ import (
 	"go.uber.org/zap"
 )
 
-func TestTranslateSubtitleExecuteUsesFreeBingWhenCloudTranslationDisabled(t *testing.T) {
+func TestTranslateSubtitleExecuteUsesFreeGoogleGTXWhenCloudTranslationDisabled(t *testing.T) {
 	tmpDir := t.TempDir()
 	videoID := "free-mode-video"
 
 	sourceSRT := filepath.Join(tmpDir, videoID+".srt")
-	if err := os.WriteFile(sourceSRT, []byte("1\n00:00:01,000 --> 00:00:02,000\nHello world\n\n"), 0644); err != nil {
+	if err := os.WriteFile(sourceSRT, []byte("1\n00:00:01,000 --> 00:00:02,000\nHello world\n\n2\n00:00:02,000 --> 00:00:03,000\nGood morning\n\n"), 0644); err != nil {
 		t.Fatalf("write source srt: %v", err)
 	}
 
+	gtxCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/auth":
-			_, _ = w.Write([]byte("test-token"))
-		case "/translate":
-			if got := r.Header.Get("Authorization"); got != "Bearer test-token" {
-				t.Fatalf("Authorization = %q, want Bearer test-token", got)
+		case "/gtx":
+			gtxCalls++
+			if got := r.URL.Query().Get("client"); got != "gtx" {
+				t.Fatalf("client = %q, want gtx", got)
 			}
-			var req []map[string]string
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Fatalf("decode request: %v", err)
-			}
-			_ = json.NewEncoder(w).Encode([]map[string]interface{}{
-				{"translations": []map[string]string{{"text": "你好，世界"}}},
+			_ = json.NewEncoder(w).Encode([]interface{}{
+				[]interface{}{
+					[]interface{}{"你好，世界\n", "Hello world\n"},
+					[]interface{}{"早上好", "Good morning"},
+				},
 			})
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer server.Close()
-	restoreFreeTranslateEndpoints(t, server.URL+"/auth", server.URL+"/translate", freeGoogleTranslateURL)
+	restoreFreeTranslateEndpoints(t, server.URL+"/gtx", server.URL+"/mymemory", server.URL+"/google")
 
 	cfg := types.NewDefaultConfig()
 	cfg.DeepSeekTransConfig.Enabled = false
@@ -69,23 +68,25 @@ func TestTranslateSubtitleExecuteUsesFreeBingWhenCloudTranslationDisabled(t *tes
 	context := map[string]interface{}{}
 
 	if ok := task.Execute(context); !ok {
-		t.Fatalf("expected free mode to skip cloud translation successfully, context=%v", context)
+		t.Fatalf("expected free mode to succeed via Google GTX batch, context=%v", context)
 	}
 
 	if _, exists := context["error"]; exists {
 		t.Fatalf("expected no error in free mode, context=%v", context)
 	}
-
-	if got := context["translated_count"]; got != 1 {
-		t.Fatalf("translated_count = %v, want 1", got)
+	if gtxCalls != 1 {
+		t.Fatalf("expected 2 lines to batch into 1 GTX request, got %d", gtxCalls)
+	}
+	if got := context["translated_count"]; got != 2 {
+		t.Fatalf("translated_count = %v, want 2", got)
 	}
 
 	zhContent, err := os.ReadFile(filepath.Join(tmpDir, "zh.srt"))
 	if err != nil {
 		t.Fatalf("expected zh.srt in free mode: %v", err)
 	}
-	if !strings.Contains(string(zhContent), "你好，世界") {
-		t.Fatalf("zh.srt = %q, want translated text", string(zhContent))
+	if !strings.Contains(string(zhContent), "你好，世界") || !strings.Contains(string(zhContent), "早上好") {
+		t.Fatalf("zh.srt = %q, want translated batch text", string(zhContent))
 	}
 }
 
@@ -104,25 +105,21 @@ func TestTranslateSubtitleExecutePrefersOriginalSRTOverStaleVideoIDSRT(t *testin
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/auth":
-			_, _ = w.Write([]byte("test-token"))
-		case "/translate":
-			var req []map[string]string
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Fatalf("decode request: %v", err)
+		case "/gtx":
+			if got := r.URL.Query().Get("q"); got != "Fresh Bcut source" {
+				t.Fatalf("translated source = %q, want en.srt content", got)
 			}
-			if len(req) != 1 || req[0]["Text"] != "Fresh Bcut source" {
-				t.Fatalf("translated source = %#v, want en.srt content", req)
-			}
-			_ = json.NewEncoder(w).Encode([]map[string]interface{}{
-				{"translations": []map[string]string{{"text": "新的必剪字幕"}}},
+			_ = json.NewEncoder(w).Encode([]interface{}{
+				[]interface{}{
+					[]interface{}{"新的必剪字幕", "Fresh Bcut source"},
+				},
 			})
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer server.Close()
-	restoreFreeTranslateEndpoints(t, server.URL+"/auth", server.URL+"/translate", freeGoogleTranslateURL)
+	restoreFreeTranslateEndpoints(t, server.URL+"/gtx", server.URL+"/mymemory", server.URL+"/google")
 
 	cfg := types.NewDefaultConfig()
 	cfg.DeepSeekTransConfig.Enabled = false
@@ -251,11 +248,20 @@ func TestTranslateSubtitleUsesDeepLXWhenConfigured(t *testing.T) {
 	}
 }
 
-func TestTranslateSubtitleFreeProviderFallsBackToGoogle(t *testing.T) {
+func TestTranslateSubtitleFreeProviderFallsBackThroughMyMemoryToGoogleMobile(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/auth":
-			http.Error(w, "bing unavailable", http.StatusBadGateway)
+		case "/gtx":
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+		case "/mymemory":
+			if got := r.URL.Query().Get("langpair"); got != "en|zh-CN" {
+				t.Fatalf("langpair = %q, want en|zh-CN", got)
+			}
+			// Simulate MyMemory quota warning text (must be rejected, not written into subtitle!)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"responseData":   map[string]string{"translatedText": "MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY."},
+				"responseStatus": 200,
+			})
 		case "/google":
 			if got := r.URL.Query().Get("tl"); got != "zh-CN" {
 				t.Fatalf("google tl = %q, want zh-CN", got)
@@ -266,7 +272,7 @@ func TestTranslateSubtitleFreeProviderFallsBackToGoogle(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	restoreFreeTranslateEndpoints(t, server.URL+"/auth", server.URL+"/translate", server.URL+"/google")
+	restoreFreeTranslateEndpoints(t, server.URL+"/gtx", server.URL+"/mymemory", server.URL+"/google")
 
 	cfg := types.NewDefaultConfig()
 	cfg.DeepSeekTransConfig.Enabled = false
@@ -284,7 +290,46 @@ func TestTranslateSubtitleFreeProviderFallsBackToGoogle(t *testing.T) {
 		t.Fatalf("translateGroupSimple() returned error: %v", err)
 	}
 	if len(got) != 1 || got[0] != "晚安" {
-		t.Fatalf("translated = %#v, want google fallback result", got)
+		t.Fatalf("translated = %#v, want google mobile fallback result", got)
+	}
+}
+
+func TestTranslateSubtitleFreeProvidersPreserveAllErrorsAndActionableMessage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/gtx":
+			http.Error(w, "not found", http.StatusNotFound)
+		case "/mymemory":
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+		case "/google":
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	restoreFreeTranslateEndpoints(t, server.URL+"/gtx", server.URL+"/mymemory", server.URL+"/google")
+
+	cfg := types.NewDefaultConfig()
+	cfg.DeepSeekTransConfig.Enabled = false
+	cfg.DeepLXConfig.Enabled = false
+	cfg.OpenAICompatibleConfig.Enabled = false
+
+	task := &TranslateSubtitle{
+		App:        &core.AppServer{Config: cfg, Logger: zap.NewNop().Sugar()},
+		GroupSize:  25,
+		MaxWorkers: 1,
+	}
+
+	_, err := task.translateGroupSimple([]string{"Hello world"})
+	if err == nil {
+		t.Fatal("expected error when all free providers fail")
+	}
+	friendly := task.getTranslationError(err)
+	for _, want := range []string{"默认免费翻译源暂时不可用", "google_gtx", "mymemory", "google_m", "系统设置"} {
+		if !strings.Contains(friendly, want) {
+			t.Fatalf("friendly error %q missing %q", friendly, want)
+		}
 	}
 }
 
@@ -349,20 +394,23 @@ func TestTranslateSubtitleUsesOpenAICompatibleWhenConfigured(t *testing.T) {
 	}
 }
 
-func restoreFreeTranslateEndpoints(t *testing.T, bingAuth, bingTranslate, google string) {
+func restoreFreeTranslateEndpoints(t *testing.T, googleGTX, myMemory, googleMobile string) {
 	t.Helper()
 
-	oldBingAuth := freeBingAuthEndpoint
-	oldBingTranslate := freeBingTranslateEndpoint
+	oldGTX := freeGoogleGTXURL
+	oldMyMemory := freeMyMemoryURL
 	oldGoogle := freeGoogleTranslateURL
+	oldDelay := freeTranslateRequestDelay
 
-	freeBingAuthEndpoint = bingAuth
-	freeBingTranslateEndpoint = bingTranslate
-	freeGoogleTranslateURL = google
+	freeGoogleGTXURL = googleGTX
+	freeMyMemoryURL = myMemory
+	freeGoogleTranslateURL = googleMobile
+	freeTranslateRequestDelay = 0
 
 	t.Cleanup(func() {
-		freeBingAuthEndpoint = oldBingAuth
-		freeBingTranslateEndpoint = oldBingTranslate
+		freeGoogleGTXURL = oldGTX
+		freeMyMemoryURL = oldMyMemory
 		freeGoogleTranslateURL = oldGoogle
+		freeTranslateRequestDelay = oldDelay
 	})
 }
