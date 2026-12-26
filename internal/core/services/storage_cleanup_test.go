@@ -91,3 +91,76 @@ func TestCleanupExpiredCompletedVideosRespectsRetentionDays(t *testing.T) {
 		t.Fatal("recent video should not be deleted")
 	}
 }
+
+func TestScanStorageUsageAllows300And399VideoCleanupAndProtectsActive(t *testing.T) {
+	root := t.TempDir()
+	cases := []struct {
+		videoID        string
+		status         string
+		wantCleanVideo bool
+	}{
+		{"vid300", "300", true},
+		{"vid399", "399", true},
+		{"vid400", "400", true},
+		{"vid200", "200", false},
+		{"vid201", "201", false},
+		{"vid301", "301", false},
+		{"vid299", "299", false},
+	}
+
+	var videos []model.SavedVideo
+	for _, tc := range cases {
+		dir := filepath.Join(root, "2026-12-26", tc.videoID)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatalf("mkdir %s: %v", tc.videoID, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, tc.videoID+".mp4"), make([]byte, 1024), 0644); err != nil {
+			t.Fatalf("write mp4: %v", err)
+		}
+		videos = append(videos, model.SavedVideo{VideoID: tc.videoID, Status: tc.status})
+	}
+
+	report, err := ScanStorageUsage(root, videos)
+	if err != nil {
+		t.Fatalf("ScanStorageUsage() error = %v", err)
+	}
+	byID := map[string]VideoStorageItem{}
+	for _, it := range report.Items {
+		byID[it.VideoID] = it
+	}
+	for _, tc := range cases {
+		item, ok := byID[tc.videoID]
+		if !ok {
+			t.Fatalf("missing item %s in report", tc.videoID)
+		}
+		if item.CanCleanVideo != tc.wantCleanVideo {
+			t.Fatalf("video %s (status=%s) CanCleanVideo = %v, want %v", tc.videoID, tc.status, item.CanCleanVideo, tc.wantCleanVideo)
+		}
+	}
+}
+
+func TestCleanupExpiredCompletedVideosIncludes300And399(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	oldTime := now.AddDate(0, 0, -10)
+
+	mk := func(id, status string) model.SavedVideo {
+		dir := filepath.Join(root, oldTime.Format("2006-01-02"), id)
+		_ = os.MkdirAll(dir, 0755)
+		_ = os.WriteFile(filepath.Join(dir, id+".mp4"), make([]byte, 256), 0644)
+		v := model.SavedVideo{VideoID: id, Status: status}
+		v.CreatedAt = oldTime
+		v.UpdatedAt = oldTime
+		return v
+	}
+
+	videos := []model.SavedVideo{
+		mk("v300", "300"),
+		mk("v399", "399"),
+		mk("v200", "200"),
+	}
+	rm, freed := CleanupExpiredCompletedVideos(root, videos, 7, now)
+	if rm != 2 || freed != 512 {
+		t.Fatalf("CleanupExpiredCompletedVideos() = (%d, %d), want (2, 512)", rm, freed)
+	}
+}

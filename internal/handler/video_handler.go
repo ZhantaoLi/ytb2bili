@@ -981,9 +981,14 @@ func (h *VideoHandler) manualUploadVideo(c *gin.Context) {
 			// 上传失败，更新状态为 299
 			h.SavedVideoService.UpdateStatus(savedVideo.ID, "299")
 		} else {
-			h.App.Logger.Infof("✅ 手动上传视频成功: %s", savedVideo.VideoID)
-			// 上传成功，更新状态为 300
-			h.SavedVideoService.UpdateStatus(savedVideo.ID, "300")
+			// ExecuteManualUpload 在跳过字幕时已直接将状态推进为 400，切勿无条件覆盖回 300
+			latest, getErr := h.SavedVideoService.GetByID(savedVideo.ID)
+			if getErr != nil || latest == nil || latest.Status != "400" {
+				h.SavedVideoService.UpdateStatus(savedVideo.ID, "300")
+				h.App.Logger.Infof("✅ 手动上传视频成功: %s (status=300)", savedVideo.VideoID)
+			} else {
+				h.App.Logger.Infof("✅ 手动上传视频成功并已完成（已跳过字幕）: %s (status=400)", savedVideo.VideoID)
+			}
 		}
 	}()
 

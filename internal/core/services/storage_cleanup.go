@@ -243,6 +243,15 @@ func ScanStorageUsage(fileUpDir string, videos []model.SavedVideo) (*StorageUsag
 	return report, nil
 }
 
+func isUploadedVideoCleanableStatus(status string) bool {
+	switch status {
+	case "300", "399", "400", "":
+		return true
+	default:
+		return false
+	}
+}
+
 func scanSingleVideoDir(videoDir, videoID string, videoMap map[string]model.SavedVideo) VideoStorageItem {
 	item := VideoStorageItem{
 		VideoID: videoID,
@@ -287,18 +296,18 @@ func scanSingleVideoDir(videoDir, videoID string, videoMap map[string]model.Save
 
 	active := isActiveCleanupStatus(item.Status)
 	item.CanCleanTemp = !active && item.TempBytes > 0
-	item.CanCleanVideo = !active && (item.Status == "400" || item.Status == "") && item.VideoBytes > 0
+	item.CanCleanVideo = !active && isUploadedVideoCleanableStatus(item.Status) && item.VideoBytes > 0
 	return item
 }
 
-// CleanupExpiredCompletedVideos 清理已完成(400)且超过 retentionDays 天的本地视频文件。
+// CleanupExpiredCompletedVideos 清理已上传(300/399/400)且超过 retentionDays 天的本地视频文件。
 func CleanupExpiredCompletedVideos(fileUpDir string, videos []model.SavedVideo, retentionDays int, now time.Time) (removedFiles int, freedBytes int64) {
 	if retentionDays <= 0 || strings.TrimSpace(fileUpDir) == "" {
 		return 0, 0
 	}
 	cutoff := now.AddDate(0, 0, -retentionDays)
 	for _, v := range videos {
-		if v.Status != "400" || v.UpdatedAt.After(cutoff) {
+		if (v.Status != "300" && v.Status != "399" && v.Status != "400") || v.UpdatedAt.After(cutoff) {
 			continue
 		}
 		dateStr := v.CreatedAt.Format("2006-01-02")

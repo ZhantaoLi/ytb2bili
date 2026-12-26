@@ -66,6 +66,9 @@ func (s *UploadScheduler) SetUp() {
 			}
 		}()
 
+		// 0. 按保留天数清理已上传(300/399/400)任务的大体积视频文件（即使 auto_upload=false 也正常生效）
+		s.cleanupExpiredCompletedVideos()
+
 		// 自动上传开关：关闭时不自动上传，视频停在就绪态(200)等待用户手动上传。
 		// 注意：dashboard 的手动上传(ExecuteManualUpload)不经过这里，不受此开关影响。
 		if !s.App.Config.IsAutoUpload() {
@@ -97,9 +100,6 @@ func (s *UploadScheduler) SetUp() {
 				s.lastSubtitleUploadTime = now
 			}
 		}
-
-		// 3. 按保留天数清理已完成(400)任务的大体积视频文件（默认 retention_days=0 不执行）
-		s.cleanupExpiredCompletedVideos()
 	}); err != nil {
 		s.logger.Errorf("注册上传调度任务失败: %v", err)
 		return
@@ -138,7 +138,7 @@ func (s *UploadScheduler) cleanupExpiredCompletedVideos() {
 		return
 	}
 	var videos []model.SavedVideo
-	if err := s.Db.Where("status = ?", "400").Find(&videos).Error; err != nil {
+	if err := s.Db.Where("status IN ?", []string{"300", "399", "400"}).Find(&videos).Error; err != nil {
 		return
 	}
 	removed, freed := services.CleanupExpiredCompletedVideos(s.App.Config.FileUpDir, videos, storageCfg.RetentionDays, time.Now())
@@ -212,7 +212,15 @@ func (s *UploadScheduler) uploadNextVideo() (bool, error) {
 }
 
 func (s *UploadScheduler) shouldSkipSubtitleAfterVideoUpload(videoID string, createdAt time.Time) bool {
-	if s == nil || s.App == nil || s.App.Config == nil {
+	if s == nil {
+		return false
+	}
+	if s.TaskStepService != nil {
+		if step, err := s.TaskStepService.GetTaskStepByName(videoID, "上传字幕到Bilibili"); err == nil && step != nil && step.Status == model.TaskStepStatusSkipped {
+			return true
+		}
+	}
+	if s.App == nil || s.App.Config == nil {
 		return false
 	}
 	baseDir, err := filepath.Abs(s.App.Config.FileUpDir)

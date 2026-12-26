@@ -446,7 +446,26 @@ func (h *ChainTaskHandler) RunSingleTaskStep(videoID, stepName string) error {
 			h.App.Logger.Errorf("更新任务步骤状态失败: %v", err)
 		}
 		if isVideoUploadStep {
-			_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "300")
+			skipSub := false
+			if override, loadErr := handlers.LoadVideoUploadConfigOverride(stateManager.CurrentDir); loadErr == nil && override != nil && override.SkipSubtitleUpload != nil && *override.SkipSubtitleUpload {
+				skipSub = true
+			}
+			if !skipSub {
+				if subStep, stepErr := h.TaskStepService.GetTaskStepByName(videoID, "上传字幕到Bilibili"); stepErr == nil && subStep != nil && subStep.Status == model.TaskStepStatusSkipped {
+					skipSub = true
+				}
+			}
+			if skipSub {
+				_ = h.TaskStepService.SkipTaskStepIfPending(videoID, "上传字幕到Bilibili", "该视频已设置为跳过字幕上传")
+				_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "400")
+				if h.App != nil && h.App.Config != nil && h.App.Config.GetStorageConfig().AutoCleanUploadedVideo {
+					if rm, freed, cleanErr := services.CleanVideoFiles(stateManager.CurrentDir); cleanErr == nil && rm > 0 {
+						h.App.Logger.Infof("🧹 上传完成自动清理本地视频 (%s): 删除 %d 个文件，释放 %.2f MB", videoID, rm, float64(freed)/(1024*1024))
+					}
+				}
+			} else {
+				_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "300")
+			}
 		} else if isSubtitleUploadStep {
 			_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "400")
 			if h.App != nil && h.App.Config != nil && h.App.Config.GetStorageConfig().AutoCleanUploadedVideo {

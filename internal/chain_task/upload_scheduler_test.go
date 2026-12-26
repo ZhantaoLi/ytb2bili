@@ -1,9 +1,12 @@
 package chain_task
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/handlers"
 	"github.com/ZhantaoLi/ytb2bili/internal/core"
 	"github.com/ZhantaoLi/ytb2bili/internal/core/services"
 	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
@@ -94,5 +97,50 @@ func TestUploadSchedulerSubtitleUploadDelayConfigurable(t *testing.T) {
 	s15 := NewUploadScheduler(&core.AppServer{Config: &types.AppConfig{BilibiliConfig: &bili15}, Logger: zap.NewNop().Sugar()}, cron.New(cron.WithSeconds()), nil, nil, nil)
 	if got := s15.subtitleUploadDelay(); got != 15*time.Minute {
 		t.Fatalf("15m subtitleUploadDelay() = %v, want 15m", got)
+	}
+}
+
+func TestShouldSkipSubtitleAfterVideoUploadDetectsConfigAndSkippedStep(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	if err := db.AutoMigrate(&model.SavedVideo{}, &model.TaskStep{}); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	root := t.TempDir()
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	stepSvc := services.NewTaskStepService(db)
+	scheduler := NewUploadScheduler(
+		&core.AppServer{Config: &types.AppConfig{FileUpDir: root}, Logger: zap.NewNop().Sugar()},
+		cron.New(cron.WithSeconds()),
+		db,
+		services.NewSavedVideoService(db),
+		stepSvc,
+	)
+
+	// 1. 通过 upload_config.json skip_subtitle_upload=true 命中
+	vidCfg := "vidSkipCfg01"
+	dirCfg := filepath.Join(root, now.Format("2006-01-02"), vidCfg)
+	_ = os.MkdirAll(dirCfg, 0755)
+	skipTrue := true
+	if err := handlers.SaveVideoUploadConfigOverride(dirCfg, &handlers.VideoUploadConfigOverride{SkipSubtitleUpload: &skipTrue}); err != nil {
+		t.Fatalf("save upload config: %v", err)
+	}
+	if !scheduler.shouldSkipSubtitleAfterVideoUpload(vidCfg, now) {
+		t.Fatal("expected shouldSkipSubtitleAfterVideoUpload=true for upload_config.json skip_subtitle_upload=true")
+	}
+
+	// 2. 通过步骤 9 已为 skipped 命中
+	vidStep := "vidSkipStp01"
+	if err := stepSvc.InitTaskSteps(vidStep); err != nil {
+		t.Fatalf("init steps: %v", err)
+	}
+	if err := stepSvc.SkipTaskStepIfPending(vidStep, "上传字幕到Bilibili", "用户手动跳过"); err != nil {
+		t.Fatalf("skip step: %v", err)
+	}
+	if !scheduler.shouldSkipSubtitleAfterVideoUpload(vidStep, now) {
+		t.Fatal("expected shouldSkipSubtitleAfterVideoUpload=true when step 9 is already skipped")
 	}
 }

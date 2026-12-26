@@ -196,3 +196,89 @@ func TestStorageConfigAndCleanupEndpoints(t *testing.T) {
 		t.Fatal("mp4 should remain after temp cleanup")
 	}
 }
+
+func TestStorageCleanupAllowsStatus300UploadedVideo(t *testing.T) {
+	engine, app, video, videoDir := setupExtendedVideoHandlerTest(t)
+
+	app.DB.Model(&model.SavedVideo{}).Where("id = ?", video.ID).Update("status", "300")
+	_ = os.WriteFile(filepath.Join(videoDir, video.VideoID+".mp4"), make([]byte, 4096), 0644)
+	_ = os.WriteFile(filepath.Join(videoDir, "zh.srt"), []byte("1\n00:00:00,000 --> 00:00:01,000\nhello\n"), 0644)
+
+	cleanReq := httptest.NewRequest(http.MethodPost, "/api/v1/config/storage/cleanup", strings.NewReader(`{"scope":"uploaded_videos"}`))
+	cleanReq.Header.Set("Content-Type", "application/json")
+	cleanRec := httptest.NewRecorder()
+	engine.ServeHTTP(cleanRec, cleanReq)
+	if cleanRec.Code != http.StatusOK || !strings.Contains(cleanRec.Body.String(), `"freed_bytes":4096`) {
+		t.Fatalf("POST /config/storage/cleanup for 300 status=%d body=%s", cleanRec.Code, cleanRec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(videoDir, video.VideoID+".mp4")); !os.IsNotExist(err) {
+		t.Fatal("status 300 mp4 should be removed by uploaded_videos cleanup")
+	}
+	if _, err := os.Stat(filepath.Join(videoDir, "zh.srt")); err != nil {
+		t.Fatal("zh.srt should be preserved when cleaning mp4 on status 300")
+	}
+}
+
+func TestSkipSubtitleToggleOnStatus300AdvancesTo400(t *testing.T) {
+	engine, app, video, _ := setupExtendedVideoHandlerTest(t)
+	app.DB.Model(&model.SavedVideo{}).Where("id = ?", video.ID).Update("status", "300")
+
+	body := `{"skip_subtitle_upload":true}`
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/videos/"+video.VideoID+"/subtitles", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT subtitles status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var updated model.SavedVideo
+	app.DB.First(&updated, video.ID)
+	if updated.Status != "400" {
+		t.Fatalf("expected status 300 with skip_subtitle_upload=true to advance to 400, got %s", updated.Status)
+	}
+}
+
+type mockFinalizingUploadScheduler struct {
+	savedSvc *services.SavedVideoService
+	videoID  uint
+}
+
+func (m *mockFinalizingUploadScheduler) ExecuteManualUpload(_ string, _ string) error {
+	return m.savedSvc.UpdateStatus(m.videoID, "400")
+}
+
+func TestManualUploadVideoPreservesStatus400WhenSubtitleSkipped(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	_ = db.AutoMigrate(&model.SavedVideo{}, &model.TaskStep{})
+
+	engine := gin.New()
+	app := &core.AppServer{Config: types.NewDefaultConfig(), Engine: engine, DB: db, Logger: zap.NewNop().Sugar()}
+	savedSvc := services.NewSavedVideoService(db)
+	stepSvc := services.NewTaskStepService(db)
+
+	video := &model.SavedVideo{VideoID: "vidManual400", Status: "200"}
+	db.Create(video)
+
+	vh := NewVideoHandler(app, savedSvc, stepSvc)
+	vh.SetUploadScheduler(&mockFinalizingUploadScheduler{savedSvc: savedSvc, videoID: video.ID})
+	vh.RegisterRoutes(engine.Group("/api/v1"))
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/videos/"+video.VideoID+"/upload/video", nil)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST manualUploadVideo status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	vh.WaitManualUploads()
+
+	var updated model.SavedVideo
+	db.First(&updated, video.ID)
+	if updated.Status != "400" {
+		t.Fatalf("expected manualUploadVideo to preserve status 400 set by UploadScheduler, got %s", updated.Status)
+	}
+}

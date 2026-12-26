@@ -621,7 +621,7 @@ export default function SettingsPage() {
   };
 
   const handleCleanupStorage = async (scope: 'temp' | 'uploaded_videos', videoId?: string) => {
-    if (scope === 'uploaded_videos' && !confirm('确定要清理已完成(400)任务的本地原始视频文件吗？清理后不可恢复。')) {
+    if (scope === 'uploaded_videos' && !confirm('确定要清理已上传(300/399/400)任务的本地原始视频文件吗？清理后不可恢复（字幕文件会保留）。')) {
       return;
     }
     setSavingKey(`cleanup-${scope}-${videoId || 'all'}`);
@@ -2033,7 +2033,7 @@ export default function SettingsPage() {
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-300 dark:border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 text-xs font-medium disabled:opacity-50"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      <span>清理已完成(400)视频 ({formatBytes(storageUsage?.reclaimable_video_bytes || 0)})</span>
+                      <span>清理已上传视频 ({formatBytes(storageUsage?.reclaimable_video_bytes || 0)})</span>
                     </button>
                   </div>
                 </div>
@@ -2139,7 +2139,7 @@ export default function SettingsPage() {
                   <div>
                     <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">全部上传完成后自动清理本地原始视频（mp4）</div>
                     <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      任务全部完成（400）后自动删除大体积视频文件，保留字幕与元数据记录（默认关闭）。
+                      任务完成（400，含跳过字幕直接完成）后自动删除大体积视频文件，保留字幕与元数据记录（默认关闭）。
                     </div>
                   </div>
                   <Toggle

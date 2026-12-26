@@ -14,6 +14,7 @@ import (
 
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/handlers"
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/manager"
+	"github.com/ZhantaoLi/ytb2bili/internal/core/services"
 	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
 	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
 	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
@@ -431,6 +432,11 @@ func (h *VideoHandler) updateVideoUploadConfig(c *gin.Context) {
 		_ = h.SavedVideoService.UpdateVideo(savedVideo)
 	}
 
+	// 若视频已处于 300/399（视频已上传待传字幕）且用户勾选了跳过字幕上传，直接推进为 400
+	if req.SkipSubtitleUpload != nil && *req.SkipSubtitleUpload && (savedVideo.Status == "300" || savedVideo.Status == "399") {
+		h.finalizeSkippedSubtitleUpload(savedVideo, videoDir)
+	}
+
 	effective := handlers.ResolveEffectiveUploadConfig(videoDir, h.App.Config.GetBilibiliConfig(), savedVideo, h.loadVideoMetaStruct(videoDir))
 	c.JSON(http.StatusOK, VideoListResponse{
 		Code:    200,
@@ -670,7 +676,29 @@ func (h *VideoHandler) updateVideoSubtitles(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, VideoListResponse{Code: 500, Message: "保存跳过字幕设置失败: " + err.Error()})
 			return
 		}
+		if v && (savedVideo.Status == "300" || savedVideo.Status == "399") {
+			h.finalizeSkippedSubtitleUpload(savedVideo, videoDir)
+		}
 	}
 
 	h.getVideoSubtitles(c)
+}
+
+func (h *VideoHandler) finalizeSkippedSubtitleUpload(savedVideo *model.SavedVideo, videoDir string) {
+	if savedVideo == nil {
+		return
+	}
+	if h.TaskStepService != nil {
+		_ = h.TaskStepService.SkipTaskStepIfPending(savedVideo.VideoID, "上传字幕到Bilibili", "该视频已设置为跳过字幕上传")
+	}
+	if h.SavedVideoService != nil {
+		if err := h.SavedVideoService.UpdateStatus(savedVideo.ID, "400"); err == nil {
+			savedVideo.Status = "400"
+		}
+	}
+	if h.App != nil && h.App.Config != nil && h.App.Config.GetStorageConfig().AutoCleanUploadedVideo {
+		if rm, freed, cleanErr := services.CleanVideoFiles(videoDir); cleanErr == nil && rm > 0 && h.App.Logger != nil {
+			h.App.Logger.Infof("🧹 跳过字幕完成后自动清理本地视频 (%s): 删除 %d 个文件，释放 %.2f MB", savedVideo.VideoID, rm, float64(freed)/(1024*1024))
+		}
+	}
 }
