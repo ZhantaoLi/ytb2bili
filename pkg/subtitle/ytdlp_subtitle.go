@@ -8,12 +8,22 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
 	"go.uber.org/zap"
 )
+
+// YtdlpSubtitleOptions configures yt-dlp path, proxy, cookies, and JS runtime lookup for subtitle operations.
+type YtdlpSubtitleOptions struct {
+	YtDlpPath   string
+	ProxyURL    string
+	CookiesPath string
+	LookPath    utils.ExecutableLookPath
+}
 
 // YtdlpSubtitleDownloader yt-dlp字幕下载器
 type YtdlpSubtitleDownloader struct {
 	logger *zap.SugaredLogger
+	opts   YtdlpSubtitleOptions
 }
 
 // SubtitleInfo 字幕信息
@@ -27,34 +37,83 @@ type SubtitleInfo struct {
 
 // VideoSubtitles 视频字幕列表
 type VideoSubtitles struct {
-	VideoID       string                   `json:"video_id"`
-	Title         string                   `json:"title"`
-	Duration      float64                  `json:"duration"`
+	VideoID       string                    `json:"video_id"`
+	Title         string                    `json:"title"`
+	Duration      float64                   `json:"duration"`
 	Subtitles     map[string][]SubtitleInfo `json:"subtitles"`      // 手动字幕
 	AutoSubtitles map[string][]SubtitleInfo `json:"auto_subtitles"` // 自动生成字幕
 }
 
-// NewYtdlpSubtitleDownloader 创建yt-dlp字幕下载器
+// NewYtdlpSubtitleDownloader 创建yt-dlp字幕下载器（使用默认路径查找与 JS runtime）
 func NewYtdlpSubtitleDownloader(logger *zap.SugaredLogger) *YtdlpSubtitleDownloader {
+	return NewYtdlpSubtitleDownloaderWithOptions(logger, YtdlpSubtitleOptions{})
+}
+
+// NewYtdlpSubtitleDownloaderWithOptions 创建带自定义运行选项的 yt-dlp 字幕下载器
+func NewYtdlpSubtitleDownloaderWithOptions(logger *zap.SugaredLogger, opts YtdlpSubtitleOptions) *YtdlpSubtitleDownloader {
+	if logger == nil {
+		logger = zap.NewNop().Sugar()
+	}
 	return &YtdlpSubtitleDownloader{
 		logger: logger,
+		opts:   opts,
 	}
+}
+
+func (d *YtdlpSubtitleDownloader) resolveYtDlpPath() (string, error) {
+	return utils.ResolveYtDlpBinary(d.logger, d.opts.YtDlpPath)
+}
+
+func (d *YtdlpSubtitleDownloader) prepareCookies() (string, func()) {
+	cookiesPath := strings.TrimSpace(d.opts.CookiesPath)
+	if cookiesPath == "" {
+		return "", func() {}
+	}
+	usablePath, cleanup, format, err := utils.PrepareYtDlpCookiesFile(cookiesPath)
+	if err != nil {
+		d.logger.Warnf("跳过无效字幕下载 cookies 文件: %v", err)
+		return "", func() {}
+	}
+	if format == "header" {
+		d.logger.Info("检测到单行 Cookie 请求头，已转换为临时 Netscape 文件供字幕下载使用")
+	}
+	return usablePath, cleanup
+}
+
+func (d *YtdlpSubtitleDownloader) buildCommandArgs(baseArgs []string, videoURL, usableCookies string) []string {
+	args := append([]string{}, baseArgs...)
+	args = utils.AppendYtDlpRuntimeArgs(args, d.opts.LookPath)
+	if proxyURL := strings.TrimSpace(d.opts.ProxyURL); proxyURL != "" {
+		args = append(args, "--proxy", proxyURL)
+	}
+	if strings.TrimSpace(usableCookies) != "" {
+		args = append(args, "--cookies", usableCookies)
+	}
+	return append(args, "--", videoURL)
 }
 
 // ListSubtitles 列出视频所有可用字幕
 func (d *YtdlpSubtitleDownloader) ListSubtitles(videoURL string) (*VideoSubtitles, error) {
 	d.logger.Infof("获取视频字幕列表: %s", videoURL)
 
-	// 使用yt-dlp获取视频信息（包含字幕列表）
-	cmd := exec.Command("yt-dlp",
-		"--dump-json",
-		"--skip-download",
-		videoURL,
-	)
+	ytdlpPath, err := d.resolveYtDlpPath()
+	if err != nil {
+		return nil, err
+	}
+	usableCookies, cleanup := d.prepareCookies()
+	defer cleanup()
+
+	args := d.buildCommandArgs([]string{"--dump-json", "--skip-download"}, videoURL, usableCookies)
+	cmd := exec.Command(ytdlpPath, args...)
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("执行yt-dlp失败: %w, 输出: %s", err, string(output))
+	}
+
+	raw := strings.TrimSpace(string(output))
+	if jsonStart := strings.Index(raw, "{"); jsonStart > 0 {
+		raw = raw[jsonStart:]
 	}
 
 	// 解析JSON
@@ -66,7 +125,7 @@ func (d *YtdlpSubtitleDownloader) ListSubtitles(videoURL string) (*VideoSubtitle
 		AutoSubtitles map[string][]map[string]interface{} `json:"automatic_captions"`
 	}
 
-	if err := json.Unmarshal(output, &videoInfo); err != nil {
+	if err := json.Unmarshal([]byte(raw), &videoInfo); err != nil {
 		return nil, fmt.Errorf("解析视频信息失败: %w", err)
 	}
 
@@ -121,24 +180,30 @@ func (d *YtdlpSubtitleDownloader) ListSubtitles(videoURL string) (*VideoSubtitle
 func (d *YtdlpSubtitleDownloader) DownloadSubtitle(videoURL, language, format, outputPath string) (string, error) {
 	d.logger.Infof("下载字幕: 语言=%s, 格式=%s", language, format)
 
+	ytdlpPath, err := d.resolveYtDlpPath()
+	if err != nil {
+		return "", err
+	}
+
 	// 确保输出目录存在
 	outputDir := filepath.Dir(outputPath)
 	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		return "", fmt.Errorf("创建输出目录失败: %w", err)
 	}
 
-	// 构建yt-dlp命令
-	args := []string{
-		"--skip-download",           // 跳过视频下载
-		"--write-subs",              // 写入字幕
-		"--sub-langs", language,     // 指定语言
-		"--sub-format", format,      // 指定格式
-		"--convert-subs", format,    // 转换为指定格式
-		"-o", outputPath + ".%(ext)s", // 输出路径模板
-		videoURL,
-	}
+	usableCookies, cleanup := d.prepareCookies()
+	defer cleanup()
 
-	cmd := exec.Command("yt-dlp", args...)
+	args := d.buildCommandArgs([]string{
+		"--skip-download",
+		"--write-subs",
+		"--sub-langs", language,
+		"--sub-format", format,
+		"--convert-subs", format,
+		"-o", outputPath + ".%(ext)s",
+	}, videoURL, usableCookies)
+
+	cmd := exec.Command(ytdlpPath, args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("下载字幕失败: %w, 输出: %s", err, string(output))
@@ -147,7 +212,6 @@ func (d *YtdlpSubtitleDownloader) DownloadSubtitle(videoURL, language, format, o
 	// 查找生成的字幕文件
 	subtitleFile := fmt.Sprintf("%s.%s.%s", outputPath, language, format)
 	if _, err := os.Stat(subtitleFile); os.IsNotExist(err) {
-		// 尝试其他可能的文件名格式
 		possibleFiles := []string{
 			fmt.Sprintf("%s.%s", outputPath, format),
 			fmt.Sprintf("%s.%s.%s", outputPath, strings.Split(language, "-")[0], format),
@@ -173,25 +237,31 @@ func (d *YtdlpSubtitleDownloader) DownloadSubtitle(videoURL, language, format, o
 func (d *YtdlpSubtitleDownloader) DownloadAllSubtitles(videoURL, format, outputPath string) ([]string, error) {
 	d.logger.Infof("下载所有字幕: 格式=%s", format)
 
+	ytdlpPath, err := d.resolveYtDlpPath()
+	if err != nil {
+		return nil, err
+	}
+
 	// 确保输出目录存在
 	outputDir := filepath.Dir(outputPath)
 	if err := os.MkdirAll(outputDir, 0755); err != nil {
 		return nil, fmt.Errorf("创建输出目录失败: %w", err)
 	}
 
-	// 构建yt-dlp命令
-	args := []string{
-		"--skip-download",           // 跳过视频下载
-		"--write-subs",              // 写入字幕
-		"--write-auto-subs",         // 包含自动生成字幕
-		"--all-subs",                // 下载所有字幕
-		"--sub-format", format,      // 指定格式
-		"--convert-subs", format,    // 转换为指定格式
-		"-o", outputPath + ".%(ext)s", // 输出路径模板
-		videoURL,
-	}
+	usableCookies, cleanup := d.prepareCookies()
+	defer cleanup()
 
-	cmd := exec.Command("yt-dlp", args...)
+	args := d.buildCommandArgs([]string{
+		"--skip-download",
+		"--write-subs",
+		"--write-auto-subs",
+		"--all-subs",
+		"--sub-format", format,
+		"--convert-subs", format,
+		"-o", outputPath + ".%(ext)s",
+	}, videoURL, usableCookies)
+
+	cmd := exec.Command(ytdlpPath, args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("下载字幕失败: %w, 输出: %s", err, string(output))
@@ -216,7 +286,6 @@ func (d *YtdlpSubtitleDownloader) DownloadAllSubtitles(videoURL, format, outputP
 func (d *YtdlpSubtitleDownloader) DownloadEnglishSubtitle(videoURL, format, outputPath string) (string, error) {
 	d.logger.Info("下载英文字幕...")
 
-	// 尝试下载顺序: en -> en-US -> en-GB
 	languages := []string{"en", "en-US", "en-GB"}
 
 	for _, lang := range languages {
@@ -234,7 +303,6 @@ func (d *YtdlpSubtitleDownloader) DownloadEnglishSubtitle(videoURL, format, outp
 func (d *YtdlpSubtitleDownloader) DownloadChineseSubtitle(videoURL, format, outputPath string) (string, error) {
 	d.logger.Info("下载中文字幕...")
 
-	// 尝试下载顺序: zh-Hans -> zh-CN -> zh-TW -> zh
 	languages := []string{"zh-Hans", "zh-CN", "zh-TW", "zh"}
 
 	for _, lang := range languages {
@@ -248,12 +316,16 @@ func (d *YtdlpSubtitleDownloader) DownloadChineseSubtitle(videoURL, format, outp
 	return "", fmt.Errorf("未找到中文字幕")
 }
 
-// CheckYtdlpInstalled 检查yt-dlp是否已安装
+// CheckYtdlpInstalled 检查yt-dlp是否已安装（复用 YtDlpManager 路径解析）
 func CheckYtdlpInstalled() error {
-	cmd := exec.Command("yt-dlp", "--version")
+	ytdlpPath, err := utils.ResolveYtDlpBinary(nil, "")
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(ytdlpPath, "--version")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("yt-dlp 未安装或不在PATH中: %w", err)
+		return fmt.Errorf("yt-dlp 运行失败 (%s): %w", ytdlpPath, err)
 	}
 	version := strings.TrimSpace(string(output))
 	fmt.Printf("yt-dlp 版本: %s\n", version)

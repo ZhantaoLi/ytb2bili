@@ -46,6 +46,7 @@ func (h *ConfigHandler) RegisterRoutes(server *core.AppServer) {
 		config.GET("/youtube-cookies", h.getYouTubeCookiesStatus)
 		config.PUT("/youtube-cookies", h.updateYouTubeCookies)
 		config.DELETE("/youtube-cookies", h.deleteYouTubeCookies)
+		config.GET("/runtime-status", h.getRuntimeStatus)
 	}
 }
 

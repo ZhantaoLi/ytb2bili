@@ -51,28 +51,19 @@ func NewDownloadVideo(name string, app *core.AppServer, stateManager *manager.St
 	}
 }
 
-// findYtDlp 查找系统中的 yt-dlp 可执行文件
+// findYtDlp 查找系统中的 yt-dlp 可执行文件（仅检测，不自动下载）
 func (t *DownloadVideo) findYtDlp() (string, error) {
-	// 从配置中获取安装目录
 	var installDir string
-	if t.App.Config != nil && t.App.Config.YtDlpPath != "" {
+	if t.App != nil && t.App.Config != nil && t.App.Config.YtDlpPath != "" {
 		installDir = t.App.Config.YtDlpPath
 	}
 
-	// 创建 yt-dlp 管理器
-	manager := utils.NewYtDlpManager(t.App.Logger, installDir)
-	if proxyCfg := t.App.Config.GetProxyConfig(); proxyCfg.UseProxy && strings.TrimSpace(proxyCfg.ProxyHost) != "" {
-		manager.SetProxy(proxyCfg.ProxyHost)
+	path, err := utils.ResolveYtDlpBinary(t.App.Logger, installDir)
+	if err != nil {
+		return "", err
 	}
-
-	// 检查是否已安装
-	if manager.IsInstalled() {
-		path := normalizeExecutablePath(manager.GetBinaryPath())
-		t.App.Logger.Debugf("找到 yt-dlp: %s", path)
-		return path, nil
-	}
-
-	return "", fmt.Errorf("未找到 yt-dlp，请确保已正确安装")
+	t.App.Logger.Debugf("找到 yt-dlp: %s", path)
+	return path, nil
 }
 
 func (t *DownloadVideo) FindYtDlp() (string, error) {
@@ -80,85 +71,21 @@ func (t *DownloadVideo) FindYtDlp() (string, error) {
 }
 
 func normalizeExecutablePath(path string) string {
-	if filepath.IsAbs(path) {
-		return path
-	}
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return path
-	}
-	return absPath
+	return utils.NormalizeExecutablePath(path)
 }
 
 // findLatestCookiesFile 查找最新的 cookies 文件
 func (t *DownloadVideo) findLatestCookiesFile() string {
-	// 1. 优先查找 data/cookies/ 目录下最新的用户提交的 cookies
-	cookiesDir := filepath.Join(t.App.Config.DataPath, "cookies")
-
-	// 确保路径是绝对路径
-	if !filepath.IsAbs(cookiesDir) {
-		absPath, err := filepath.Abs(cookiesDir)
-		if err == nil {
-			cookiesDir = absPath
-		}
+	var dataPath, configPath string
+	if t.App != nil && t.App.Config != nil {
+		dataPath = t.App.Config.DataPath
+		configPath = t.App.Config.Path
 	}
 
-	if entries, err := os.ReadDir(cookiesDir); err == nil {
-		var latestFile string
-		var latestTime int64
-
-		for _, entry := range entries {
-			if entry.IsDir() {
-				continue
-			}
-
-			name := entry.Name()
-			if !strings.HasPrefix(name, "cookies_") || !strings.HasSuffix(name, ".txt") {
-				continue
-			}
-
-			filePath := filepath.Join(cookiesDir, name)
-			if info, err := entry.Info(); err == nil {
-				if info.ModTime().UnixNano() > latestTime {
-					latestTime = info.ModTime().UnixNano()
-					latestFile = filePath
-				}
-			}
-		}
-
-		if latestFile != "" {
-			t.App.Logger.Infof("🍪 找到用户提交的最新 cookies 文件: %s", latestFile)
-			return latestFile
-		}
-	} else {
-		t.App.Logger.Warnf("⚠️ 无法读取 cookies 目录 %s: %v", cookiesDir, err)
-	}
-
-	// 2. 兼容旧逻辑：查找配置文件目录下的 cookies.txt
-	configDir := filepath.Dir(t.App.Config.Path)
-	cookiesPath := filepath.Join(configDir, "cookies.txt")
-
-	// 确保是绝对路径
-	if !filepath.IsAbs(cookiesPath) {
-		absPath, err := filepath.Abs(cookiesPath)
-		if err == nil {
-			cookiesPath = absPath
-		}
-	}
-
-	if _, err := os.Stat(cookiesPath); err == nil {
-		t.App.Logger.Infof("🍪 找到配置目录下的 cookies 文件: %s", cookiesPath)
+	cookiesPath := utils.FindLatestCookiesFile(dataPath, configPath)
+	if cookiesPath != "" {
+		t.App.Logger.Infof("🍪 找到 cookies 文件: %s", cookiesPath)
 		return cookiesPath
-	}
-
-	// 3. 查找当前目录的 cookies.txt
-	currentCookies := "cookies.txt"
-	if _, err := os.Stat(currentCookies); err == nil {
-		absPath, err := filepath.Abs(currentCookies)
-		if err == nil {
-			t.App.Logger.Infof("🍪 找到当前目录的 cookies 文件: %s", absPath)
-			return absPath
-		}
 	}
 
 	t.App.Logger.Warn("⚠️ 未找到任何可用的 cookies 文件")
@@ -316,7 +243,8 @@ func (t *DownloadVideo) executeDouyinDownload(shareURL string, taskCtx map[strin
 
 // executeDownload 执行实际的下载操作
 func (t *DownloadVideo) executeDownload(ytdlpPath, videoURL string, useProxy bool, context map[string]interface{}) bool {
-	authAttempts := t.buildYtDlpAuthAttempts()
+	authAttempts, cleanupCookies := t.buildYtDlpAuthAttempts()
+	defer cleanupCookies()
 	var lastErr error
 	var lastStderr []string
 
@@ -510,17 +438,27 @@ func runCommandWithTimeout(command []string, workDir string, timeout time.Durati
 	return stderrLines, nil
 }
 
-type executableLookPath func(string) (string, error)
+type executableLookPath = utils.ExecutableLookPath
 
-func (t *DownloadVideo) buildYtDlpAuthAttempts() []ytDlpAuthAttempt {
+func (t *DownloadVideo) buildYtDlpAuthAttempts() ([]ytDlpAuthAttempt, func()) {
 	cookiesPath := t.findLatestCookiesFile()
 	if cookiesPath == "" {
 		t.App.Logger.Info("🍪 未找到 cookies 文件，尝试从 Chrome 读取 cookies")
-		return buildYtDlpAuthAttemptsFromCookies("")
+		return buildYtDlpAuthAttemptsFromCookies(""), func() {}
 	}
 
-	t.App.Logger.Infof("🍪 使用 Cookies 文件: %s", cookiesPath)
-	return buildYtDlpAuthAttemptsFromCookies(cookiesPath)
+	usablePath, cleanup, format, err := utils.PrepareYtDlpCookiesFile(cookiesPath)
+	if err != nil {
+		t.App.Logger.Warnf("⚠️ cookies 文件不可用，已跳过并回退到浏览器 cookies: %v", err)
+		return buildYtDlpAuthAttemptsFromCookies(""), func() {}
+	}
+
+	if format == "header" {
+		t.App.Logger.Infof("🍪 检测到单行 Cookie 请求头，已自动转换为临时 Netscape 格式文件供 yt-dlp 使用")
+	} else {
+		t.App.Logger.Infof("🍪 使用 Cookies 文件: %s", usablePath)
+	}
+	return buildYtDlpAuthAttemptsFromCookies(usablePath), cleanup
 }
 
 func buildYtDlpAuthAttemptsFromCookies(cookiesPath string) []ytDlpAuthAttempt {
@@ -544,14 +482,7 @@ func buildYtDlpAuthAttemptsFromCookies(cookiesPath string) []ytDlpAuthAttempt {
 }
 
 func appendYtDlpRuntimeArgs(args []string, lookPath executableLookPath) []string {
-	nodePath, err := lookPath("node")
-	if err != nil || nodePath == "" {
-		return args
-	}
-	return append(args,
-		"--js-runtime", "node:"+nodePath,
-		"--remote-components", "ejs:github",
-	)
+	return utils.AppendYtDlpRuntimeArgs(args, lookPath)
 }
 
 const maxRetainedOutputLines = 200
@@ -689,7 +620,8 @@ type VideoMetadataInfo struct {
 // getVideoMetadata 使用 yt-dlp 获取视频元数据（带代理回退）
 func (t *DownloadVideo) getVideoMetadata(ytdlpPath string) (*VideoMetadataInfo, error) {
 	videoURL := t.getVideoURL()
-	authAttempts := t.buildYtDlpAuthAttempts()
+	authAttempts, cleanupCookies := t.buildYtDlpAuthAttempts()
+	defer cleanupCookies()
 	proxyCfg := t.App.Config.GetProxyConfig()
 	useProxy := proxyCfg.UseProxy && proxyCfg.ProxyHost != ""
 

@@ -162,6 +162,12 @@ func TestExampleConfigLoadsWithSQLiteDefaults(t *testing.T) {
 	if config.AutoUpload {
 		t.Fatal("AutoUpload = true, want false in release example config")
 	}
+	if config.BilibiliConfig == nil {
+		t.Fatal("BilibiliConfig is nil")
+	}
+	if config.BilibiliConfig.Copyright != 2 || config.BilibiliConfig.NoReprint != 0 || config.BilibiliConfig.Tid != 122 || config.BilibiliConfig.Dynamic != "" || config.BilibiliConfig.Source != "" || config.BilibiliConfig.UpCloseReward != 1 {
+		t.Fatalf("unexpected BilibiliConfig in config.toml.example: %+v", *config.BilibiliConfig)
+	}
 }
 
 func TestSaveConfigWritesOwnerOnlyPermissions(t *testing.T) {
@@ -209,5 +215,31 @@ func TestDockerExampleConfigLoadsWithValidMySQLFields(t *testing.T) {
 	}
 	if config.FileUpDir != "/app/downloads" || config.DataPath != "/app/data" {
 		t.Fatalf("unexpected paths: fileUpDir=%q data_path=%q", config.FileUpDir, config.DataPath)
+	}
+	if config.BilibiliConfig == nil || config.BilibiliConfig.Copyright != 2 || config.BilibiliConfig.NoReprint != 0 || config.BilibiliConfig.Dynamic != "" || config.BilibiliConfig.UpCloseReward != 1 {
+		t.Fatalf("unexpected BilibiliConfig in docker/config.toml.example: %+v", config.BilibiliConfig)
+	}
+}
+
+func TestDefaultBilibiliConfigIsReprintMode(t *testing.T) {
+	cfg := NewDefaultConfig()
+	bili := cfg.GetBilibiliConfig()
+	if bili.Copyright != 2 {
+		t.Fatalf("Copyright = %d, want 2 (转载)", bili.Copyright)
+	}
+	if bili.NoReprint != 0 {
+		t.Fatalf("NoReprint = %d, want 0", bili.NoReprint)
+	}
+	if bili.Tid != 122 {
+		t.Fatalf("Tid = %d, want 122", bili.Tid)
+	}
+	if bili.Dynamic != "" {
+		t.Fatalf("Dynamic = %q, want empty", bili.Dynamic)
+	}
+	if bili.Source != "" {
+		t.Fatalf("Source = %q, want empty", bili.Source)
+	}
+	if bili.UpCloseReward != 1 {
+		t.Fatalf("UpCloseReward = %d, want 1", bili.UpCloseReward)
 	}
 }

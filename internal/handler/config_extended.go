@@ -8,27 +8,17 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
+	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
 	"github.com/gin-gonic/gin"
 )
 
-const maxCookieUploadBytes = 512 * 1024
-
-var youtubeKeyAuthCookies = map[string]bool{
-	"SID":            true,
-	"HSID":           true,
-	"SSID":           true,
-	"APISID":         true,
-	"SAPISID":        true,
-	"__Secure-1PSID": true,
-	"__Secure-3PSID": true,
-	"LOGIN_INFO":     true,
-}
+const maxCookieUploadBytes = utils.MaxCookieFileBytes
 
 type YouTubeCookiesStatusResponse struct {
 	Exists           bool     `json:"exists"`
@@ -238,174 +228,11 @@ func (h *ConfigHandler) activeCookiesFile() (path string, source string, priorit
 }
 
 func inspectCookiesContent(raw string) (format string, count int, authNames []string) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "empty", 0, []string{}
-	}
-
-	lines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
-	authSet := map[string]bool{}
-	netscapeRows := 0
-	hasNetscapeHeader := false
-
-	for _, line := range lines {
-		s := strings.TrimSpace(line)
-		if s == "" {
-			continue
-		}
-		if strings.HasPrefix(s, "# Netscape HTTP Cookie File") || strings.HasPrefix(s, "# HTTP Cookie File") {
-			hasNetscapeHeader = true
-			continue
-		}
-		if strings.HasPrefix(s, "#") && !strings.HasPrefix(s, "#HttpOnly_") {
-			continue
-		}
-		parts := strings.Split(line, "\t")
-		if len(parts) == 7 {
-			netscapeRows++
-			name := strings.TrimSpace(parts[5])
-			if youtubeKeyAuthCookies[name] {
-				authSet[name] = true
-			}
-		}
-	}
-
-	if netscapeRows > 0 && (hasNetscapeHeader || len(lines) > 1 || netscapeRows == 1) {
-		names := make([]string, 0, len(authSet))
-		for k := range authSet {
-			names = append(names, k)
-		}
-		sort.Strings(names)
-		return "netscape", netscapeRows, names
-	}
-
-	// Fallback check: single-line HTTP Cookie header format
-	header := trimmed
-	if len(header) >= 7 && strings.EqualFold(header[:7], "cookie:") {
-		header = strings.TrimSpace(header[7:])
-	}
-	if !strings.Contains(header, "\n") && strings.Contains(header, "=") {
-		for _, part := range strings.Split(header, ";") {
-			part = strings.TrimSpace(part)
-			eq := strings.IndexByte(part, '=')
-			if eq <= 0 {
-				continue
-			}
-			name := strings.TrimSpace(part[:eq])
-			if name == "" {
-				continue
-			}
-			count++
-			if youtubeKeyAuthCookies[name] {
-				authSet[name] = true
-			}
-		}
-		if count > 0 {
-			names := make([]string, 0, len(authSet))
-			for k := range authSet {
-				names = append(names, k)
-			}
-			sort.Strings(names)
-			return "header", count, names
-		}
-	}
-
-	return "invalid", 0, []string{}
+	return utils.InspectCookiesContent(raw)
 }
 
 func normalizeCookiesToNetscape(raw string, now time.Time) (normalized string, count int, format string, authNames []string, err error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", 0, "empty", nil, fmt.Errorf("cookies 内容不能为空")
-	}
-
-	detectedFormat, _, _ := inspectCookiesContent(trimmed)
-	authSet := map[string]bool{}
-
-	switch detectedFormat {
-	case "netscape":
-		var out []string
-		out = append(out, "# Netscape HTTP Cookie File")
-		for _, line := range strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n") {
-			s := strings.TrimSpace(line)
-			if s == "" {
-				continue
-			}
-			if strings.HasPrefix(s, "# Netscape HTTP Cookie File") || strings.HasPrefix(s, "# HTTP Cookie File") {
-				continue
-			}
-			if strings.HasPrefix(s, "#") && !strings.HasPrefix(s, "#HttpOnly_") {
-				continue
-			}
-			parts := strings.Split(line, "\t")
-			if len(parts) != 7 {
-				continue
-			}
-			out = append(out, line)
-			count++
-			name := strings.TrimSpace(parts[5])
-			if youtubeKeyAuthCookies[name] {
-				authSet[name] = true
-			}
-		}
-		if count == 0 {
-			return "", 0, "invalid", nil, fmt.Errorf("未解析到有效的 Netscape cookie 行")
-		}
-		normalized = strings.Join(out, "\n") + "\n"
-
-	case "header":
-		header := trimmed
-		if len(header) >= 7 && strings.EqualFold(header[:7], "cookie:") {
-			header = strings.TrimSpace(header[7:])
-		}
-		exp := fmt.Sprintf("%d", now.Add(30*24*time.Hour).Unix())
-		var out []string
-		out = append(out, "# Netscape HTTP Cookie File")
-		for _, part := range strings.Split(header, ";") {
-			part = strings.TrimSpace(part)
-			eq := strings.IndexByte(part, '=')
-			if eq <= 0 {
-				continue
-			}
-			name := strings.TrimSpace(part[:eq])
-			val := strings.TrimSpace(part[eq+1:])
-			if name == "" || strings.ContainsAny(name, "\t\r\n") || strings.ContainsAny(val, "\t\r\n") {
-				continue
-			}
-			secure := "FALSE"
-			if strings.HasPrefix(name, "__Secure-") ||
-				strings.HasPrefix(name, "__Host-") ||
-				name == "SSID" || name == "SAPISID" || name == "LOGIN_INFO" || name == "PREF" ||
-				strings.Contains(name, "PSID") {
-				secure = "TRUE"
-			}
-			domain := ".youtube.com"
-			includeSubdomains := "TRUE"
-			if strings.HasPrefix(name, "__Host-") {
-				domain = "www.youtube.com"
-				includeSubdomains = "FALSE"
-			}
-			out = append(out, strings.Join([]string{domain, includeSubdomains, "/", secure, exp, name, val}, "\t"))
-			count++
-			if youtubeKeyAuthCookies[name] {
-				authSet[name] = true
-			}
-		}
-		if count == 0 {
-			return "", 0, "invalid", nil, fmt.Errorf("未解析到有效的 Cookie 键值对")
-		}
-		normalized = strings.Join(out, "\n") + "\n"
-
-	default:
-		return "", 0, detectedFormat, nil, fmt.Errorf("无法识别 cookies 格式，请粘贴 Netscape 7 列格式或单行 Cookie 请求头")
-	}
-
-	authNames = make([]string, 0, len(authSet))
-	for k := range authSet {
-		authNames = append(authNames, k)
-	}
-	sort.Strings(authNames)
-	return normalized, count, detectedFormat, authNames, nil
+	return utils.NormalizeCookiesToNetscape(raw, now)
 }
 
 func (h *ConfigHandler) buildYouTubeCookiesStatus() YouTubeCookiesStatusResponse {
@@ -1071,15 +898,13 @@ func (h *ConfigHandler) updateWhisperConfig(c *gin.Context) {
 }
 
 func (h *ConfigHandler) getBilibiliConfig(c *gin.Context) {
+	def := types.DefaultBilibiliConfig()
 	cfg := h.App.Config.GetBilibiliConfig()
-	if cfg.Copyright == 0 && cfg.Tid == 0 && cfg.Dynamic == "" {
-		cfg = types.BilibiliConfig{
-			Copyright:     1,
-			NoReprint:     1,
-			Tid:           122,
-			Dynamic:       "发布了新视频！",
-			UpCloseReward: 1,
-		}
+	if cfg.Copyright != 1 && cfg.Copyright != 2 {
+		cfg.Copyright = def.Copyright
+	}
+	if cfg.Tid <= 0 {
+		cfg.Tid = def.Tid
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -1145,13 +970,8 @@ func (h *ConfigHandler) updateBilibiliConfig(c *gin.Context) {
 
 	h.App.Config.Lock()
 	if h.App.Config.BilibiliConfig == nil {
-		h.App.Config.BilibiliConfig = &types.BilibiliConfig{
-			Copyright:     1,
-			NoReprint:     1,
-			Tid:           122,
-			Dynamic:       "发布了新视频！",
-			UpCloseReward: 1,
-		}
+		def := types.DefaultBilibiliConfig()
+		h.App.Config.BilibiliConfig = &def
 	}
 	prev := *h.App.Config.BilibiliConfig
 	cfg := h.App.Config.BilibiliConfig
@@ -1228,6 +1048,69 @@ func (h *ConfigHandler) updateBilibiliConfig(c *gin.Context) {
 			UpSelectionReply:    snap.UpSelectionReply,
 			UpCloseReply:        snap.UpCloseReply,
 			UpCloseReward:       snap.UpCloseReward,
+		},
+	})
+}
+
+type RuntimeToolStatus struct {
+	Installed bool   `json:"installed"`
+	Path      string `json:"path,omitempty"`
+	Version   string `json:"version,omitempty"`
+}
+
+type RuntimeStatusResponse struct {
+	YtDlp          RuntimeToolStatus            `json:"yt_dlp"`
+	FFmpeg         RuntimeToolStatus            `json:"ffmpeg"`
+	Node           RuntimeToolStatus            `json:"node"`
+	Proxy          ProxyConfigResponse          `json:"proxy"`
+	YouTubeCookies YouTubeCookiesStatusResponse `json:"youtube_cookies"`
+	AutoUpload     bool                         `json:"auto_upload"`
+}
+
+func (h *ConfigHandler) getRuntimeStatus(c *gin.Context) {
+	var ytDlpDir string
+	if h.App != nil && h.App.Config != nil {
+		h.App.Config.RLock()
+		ytDlpDir = h.App.Config.YtDlpPath
+		h.App.Config.RUnlock()
+	}
+
+	var ytDlpStatus RuntimeToolStatus
+	manager := utils.NewYtDlpManager(h.App.Logger, ytDlpDir)
+	if manager.IsInstalled() {
+		ytDlpStatus.Installed = true
+		ytDlpStatus.Path = utils.NormalizeExecutablePath(manager.GetBinaryPath())
+		if ver, err := manager.GetVersion(); err == nil {
+			ytDlpStatus.Version = ver
+		}
+	}
+
+	var ffmpegStatus RuntimeToolStatus
+	if p, err := exec.LookPath("ffmpeg"); err == nil && p != "" {
+		ffmpegStatus.Installed = true
+		ffmpegStatus.Path = utils.NormalizeExecutablePath(p)
+	}
+
+	var nodeStatus RuntimeToolStatus
+	if p, err := exec.LookPath("node"); err == nil && p != "" {
+		nodeStatus.Installed = true
+		nodeStatus.Path = utils.NormalizeExecutablePath(p)
+	}
+
+	proxyCfg := h.App.Config.GetProxyConfig()
+	c.JSON(http.StatusOK, gin.H{
+		"code":    200,
+		"message": "success",
+		"data": RuntimeStatusResponse{
+			YtDlp:  ytDlpStatus,
+			FFmpeg: ffmpegStatus,
+			Node:   nodeStatus,
+			Proxy: ProxyConfigResponse{
+				UseProxy:  proxyCfg.UseProxy,
+				ProxyHost: proxyCfg.ProxyHost,
+			},
+			YouTubeCookies: h.buildYouTubeCookiesStatus(),
+			AutoUpload:     h.App.Config.IsAutoUpload(),
 		},
 	})
 }

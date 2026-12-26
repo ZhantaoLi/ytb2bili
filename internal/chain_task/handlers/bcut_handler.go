@@ -204,9 +204,12 @@ func (h *BcutHandler) downloadYouTubeSubtitle(context map[string]interface{}) (b
 	proxyURL := proxyCfg.ProxyHost
 	useProxy := proxyCfg.UseProxy && strings.TrimSpace(proxyURL) != ""
 
+	authAttempts, cleanupCookies := downloadTask.buildYtDlpAuthAttempts()
+	defer cleanupCookies()
+
 	var lastErr error
 	for _, proxyURL := range subtitleProxyAttempts(useProxy, proxyURL) {
-		for _, authAttempt := range downloadTask.buildYtDlpAuthAttempts() {
+		for _, authAttempt := range authAttempts {
 			command := buildYouTubeSubtitleCommand(youtubeSubtitleCommandOptions{
 				YtDlpPath:   ytdlpPath,
 				VideoURL:    videoURL,

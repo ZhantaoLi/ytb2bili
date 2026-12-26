@@ -163,7 +163,7 @@ If you use Docker and want cookies/account data to persist outside the database,
 - `debug`: enables less-silent backend logging.
 - `fileUpDir`: local media workspace. Task directories are created below this path.
 - `data_path`: runtime data path, including uploaded YouTube cookie files.
-- `yt_dlp_path`: optional yt-dlp install directory. Leave empty to use common paths and `PATH`.
+- `yt_dlp_path`: optional `yt-dlp` install directory (not auto-downloaded at runtime; install `yt-dlp` manually). Leave empty to search `~/opt/yt-dlp/yt-dlp(.exe)`, `~/.local/bin/yt-dlp`, `/usr/local/bin/yt-dlp`, `/opt/homebrew/bin/yt-dlp`, `/usr/bin/yt-dlp`, `C:\Program Files\yt-dlp\yt-dlp.exe`, and `PATH`. When Node.js is on `PATH`, `ytb2bili` automatically passes `--js-runtime node:<nodePath> --remote-components ejs:github` for YouTube challenge solving; if you run `yt-dlp` standalone on the CLI, add `--js-runtimes node` to your user `yt-dlp` config.
 - `auto_upload`: when `false`, prepared videos stop at status `200` for manual upload; when `true`, the upload scheduler can publish ready videos.
 - `primary_ai_service`: optional selector for AI-related flows; empty means automatic fallback logic.
 - `[database]`: `type`, `host`, `port`, `username`, `password`, `database`, `ssl_mode`, `timezone`. Supported types are `sqlite`, `mysql`, `postgres`, and `postgresql`.

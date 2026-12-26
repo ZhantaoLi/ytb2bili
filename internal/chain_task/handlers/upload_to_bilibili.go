@@ -15,6 +15,7 @@ import (
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/manager"
 	"github.com/ZhantaoLi/ytb2bili/internal/core"
 	"github.com/ZhantaoLi/ytb2bili/internal/core/services"
+	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
 	"github.com/ZhantaoLi/ytb2bili/internal/storage"
 	"github.com/ZhantaoLi/ytb2bili/pkg/cos"
 	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
@@ -38,14 +39,10 @@ func (t *UploadToBilibili) fetchAndSaveMetadata(videoID string) error {
 	if t.App.Config != nil && t.App.Config.YtDlpPath != "" {
 		installDir = t.App.Config.YtDlpPath
 	}
-	manager := utils.NewYtDlpManager(t.App.Logger, installDir)
-	if proxyCfg := t.App.Config.GetProxyConfig(); proxyCfg.UseProxy && strings.TrimSpace(proxyCfg.ProxyHost) != "" {
-		manager.SetProxy(proxyCfg.ProxyHost)
+	ytdlpPath, err := utils.ResolveYtDlpBinary(t.App.Logger, installDir)
+	if err != nil {
+		return err
 	}
-	if !manager.IsInstalled() {
-		return fmt.Errorf("未找到 yt-dlp")
-	}
-	ytdlpPath := manager.GetBinaryPath()
 
 	// 2. 构建命令
 	videoURL := fmt.Sprintf("https://www.youtube.com/watch?v=%s", videoID)
@@ -55,45 +52,26 @@ func (t *UploadToBilibili) fetchAndSaveMetadata(videoID string) error {
 		"--no-download",
 	}
 
-	// 添加 cookies 支持（优先 data/cookies/cookies_*.txt，再回退到配置目录/当前目录 cookies.txt）
-	cookiesPath := ""
-	if t.App.Config != nil && t.App.Config.DataPath != "" {
-		cookiesDir := filepath.Join(t.App.Config.DataPath, "cookies")
-		if entries, err := os.ReadDir(cookiesDir); err == nil {
-			var latestTime int64
-			for _, entry := range entries {
-				if entry.IsDir() {
-					continue
-				}
-				name := entry.Name()
-				if !strings.HasPrefix(name, "cookies_") || !strings.HasSuffix(name, ".txt") {
-					continue
-				}
-				if info, infoErr := entry.Info(); infoErr == nil && info.ModTime().UnixNano() > latestTime {
-					latestTime = info.ModTime().UnixNano()
-					cookiesPath = filepath.Join(cookiesDir, name)
-				}
+	// 添加 cookies 支持（优先 data/cookies/cookies_*.txt，再回退到配置目录/当前目录 cookies.txt，自动兼容单行 Cookie 请求头）
+	var dataPath, configPath string
+	if t.App != nil && t.App.Config != nil {
+		dataPath = t.App.Config.DataPath
+		configPath = t.App.Config.Path
+	}
+	if cookiesPath := utils.FindLatestCookiesFile(dataPath, configPath); cookiesPath != "" {
+		usablePath, cleanup, format, prepErr := utils.PrepareYtDlpCookiesFile(cookiesPath)
+		if prepErr != nil {
+			t.App.Logger.Warnf("⚠️ 补充元数据时跳过无效 cookies 文件: %v", prepErr)
+		} else {
+			defer cleanup()
+			if format == "header" {
+				t.App.Logger.Info("🍪 检测到单行 Cookie 请求头，已自动转换为临时 Netscape 格式文件供 yt-dlp 使用")
 			}
+			command = append(command, "--cookies", usablePath)
 		}
 	}
-	if cookiesPath == "" {
-		if t.App != nil && t.App.Config != nil && t.App.Config.Path != "" {
-			configDir := filepath.Dir(t.App.Config.Path)
-			candidate := filepath.Join(configDir, "cookies.txt")
-			if _, err := os.Stat(candidate); err == nil {
-				cookiesPath = candidate
-			}
-		}
-		if cookiesPath == "" {
-			if _, err := os.Stat("cookies.txt"); err == nil {
-				cookiesPath = "cookies.txt"
-			}
-		}
-	}
-	if cookiesPath != "" {
-		absPath, _ := filepath.Abs(cookiesPath)
-		command = append(command, "--cookies", absPath)
-	}
+
+	command = utils.AppendYtDlpRuntimeArgs(command, exec.LookPath)
 
 	// 添加代理
 	if t.App != nil && t.App.Config != nil {
@@ -600,44 +578,39 @@ func (t *UploadToBilibili) buildStudioInfo(video *bilibili.Video, coverURL strin
 	video.Title = title
 	t.App.Logger.Infof("✓ 设置视频Title为: %s", title)
 
-	// 读取配置
-	copyright := 1 // 默认自制
-	noReprint := 1 // 默认禁止转载
-	source := ""
-	tid := 122                   // 默认分区
-	dynamic := "发布了新视频！"         // 默认动态
-	openElec := 0                // 默认关闭充电
-	selectionReserve := int64(0) // 默认不参与活动
-	upSelectionReply := 0        // 默认不展示推荐评论
-	upCloseReply := 0            // 默认开启评论
-	upCloseReward := 0           // 默认开启打赏
-
+	// 读取配置（统一使用 types.DefaultBilibiliConfig() 作为默认值来源）
+	defaults := types.DefaultBilibiliConfig()
 	biliConfig := t.App.Config.GetBilibiliConfig()
-	if biliConfig.Copyright > 0 {
-		copyright = biliConfig.Copyright
-	}
-	noReprint = biliConfig.NoReprint
-	source = biliConfig.Source
 
-	// 读取新增配置
-	if biliConfig.Tid > 0 {
-		tid = biliConfig.Tid
+	copyright := biliConfig.Copyright
+	if copyright != 1 && copyright != 2 {
+		copyright = defaults.Copyright
 	}
-	if biliConfig.Dynamic != "" {
-		dynamic = biliConfig.Dynamic
+	noReprint := biliConfig.NoReprint
+	source := strings.TrimSpace(biliConfig.Source)
+	tid := biliConfig.Tid
+	if tid <= 0 {
+		tid = defaults.Tid
 	}
-	openElec = biliConfig.OpenElec
-	selectionReserve = biliConfig.SelectionReserve
-	upSelectionReply = biliConfig.UpSelectionReply
-	upCloseReply = biliConfig.UpCloseReply
-	upCloseReward = biliConfig.UpCloseReward
+	dynamic := biliConfig.Dynamic
+	openElec := biliConfig.OpenElec
+	selectionReserve := biliConfig.SelectionReserve
+	upSelectionReply := biliConfig.UpSelectionReply
+	upCloseReply := biliConfig.UpCloseReply
+	upCloseReward := biliConfig.UpCloseReward
 
 	// 如果是转载且没有提供来源，使用视频URL作为来源
 	if copyright == 2 && source == "" {
-		if savedVideo != nil {
-			source = savedVideo.URL
+		if savedVideo != nil && strings.TrimSpace(savedVideo.URL) != "" {
+			source = strings.TrimSpace(savedVideo.URL)
+		} else if strings.HasPrefix(t.StateManager.VideoID, "dy_") {
+			id := strings.TrimPrefix(t.StateManager.VideoID, "dy_")
+			if isAllDigits(id) {
+				source = "https://www.douyin.com/video/" + id
+			} else if id != "" {
+				source = "https://v.douyin.com/" + id + "/"
+			}
 		} else {
-			// 如果无法获取URL，构建一个默认的YouTube URL
 			source = fmt.Sprintf("https://www.youtube.com/watch?v=%s", t.StateManager.VideoID)
 		}
 	}

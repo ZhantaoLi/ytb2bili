@@ -157,7 +157,7 @@ Docker 环境如需持久化 cookies、账号相关运行数据，建议额外�
 - `debug`：控制后端日志详细程度。
 - `fileUpDir`：视频、音频、字幕、封面等任务文件根目录。
 - `data_path`：运行数据目录，包含上传的 YouTube cookies 等。
-- `yt_dlp_path`：可选的 yt-dlp 安装目录。留空会查找常见路径和 `PATH`。
+- `yt_dlp_path`：可选的 `yt-dlp` 安装目录（运行期仅检测，不会自动下载；请手动安装 `yt-dlp`）。留空时依次搜索 `~/opt/yt-dlp/yt-dlp(.exe)`、`~/.local/bin/yt-dlp`、`/usr/local/bin/yt-dlp`、`/opt/homebrew/bin/yt-dlp`、`/usr/bin/yt-dlp`、`C:\Program Files\yt-dlp\yt-dlp.exe` 与 `PATH`。当 `PATH` 中存在 Node.js 时，`ytb2bili` 会自动传入 `--js-runtime node:<nodePath> --remote-components ejs:github` 以通过 YouTube 挑战验证；若在命令行单独运行 `yt-dlp`，可在用户级 `yt-dlp` 配置中写入 `--js-runtimes node`。
 - `auto_upload`：为 `false` 时任务停在 `200` 就绪态，需要手动上传；为 `true` 时上传调度器会自动投稿。
 - `primary_ai_service`：可选 AI 服务选择器，留空则走自动回退逻辑。
 - `[database]`：数据库连接。支持 `sqlite`、`mysql`、`postgres`、`postgresql`，字段包括 `type`、`host`、`port`、`username`、`password`、`database`、`ssl_mode`、`timezone`。

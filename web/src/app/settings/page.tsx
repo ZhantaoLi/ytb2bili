@@ -1,6 +1,6 @@
 "use client";
 
-import { ChangeEvent, useCallback, useEffect, useState } from 'react';
+import { ChangeEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -8,6 +8,7 @@ import {
   Globe,
   RefreshCw,
   Save,
+  Search,
   Settings,
   Sparkles,
   Trash2,
@@ -120,6 +121,19 @@ interface BilibiliConfig {
   up_selection_reply: number;
   up_close_reply: number;
   up_close_reward: number;
+}
+
+interface BilibiliCategory {
+  id: number;
+  name: string;
+  desc?: string;
+  children?: BilibiliCategory[];
+}
+
+interface CategoryListResponse {
+  typelist: BilibiliCategory[];
+  source?: string;
+  fallback_reason?: string;
 }
 
 const TABS: { id: SettingsTab; label: string; icon: typeof Settings }[] = [
@@ -238,25 +252,46 @@ export default function SettingsPage() {
   const [clearGeminiKey, setClearGeminiKey] = useState(false);
 
   const [bilibili, setBilibili] = useState<BilibiliConfig>({
-    copyright: 1,
+    copyright: 2,
     source: '',
-    no_reprint: 1,
+    no_reprint: 0,
     use_original_title: false,
     use_original_desc: false,
     custom_title_template: '',
     custom_desc_template: '',
     tid: 122,
-    dynamic: '发布了新视频！',
+    dynamic: '',
     open_elec: 0,
     selection_reserve: 0,
     up_selection_reply: 0,
     up_close_reply: 0,
     up_close_reward: 1,
   });
+  const [categories, setCategories] = useState<BilibiliCategory[]>([]);
+  const [categorySource, setCategorySource] = useState<string>('');
+  const [selectedParentId, setSelectedParentId] = useState<number>(0);
+  const [categoryQuery, setCategoryQuery] = useState('');
+  const [refreshingCategories, setRefreshingCategories] = useState(false);
 
   const showNotice = (type: Notice['type'], text: string) => {
     setNotice({ type, text });
   };
+
+  const loadCategories = useCallback(async (forceRefresh = false) => {
+    if (forceRefresh) setRefreshingCategories(true);
+    try {
+      const res = await apiFetch(forceRefresh ? '/category/list?refresh=1' : '/category/list');
+      const env = await readEnvelope<CategoryListResponse>(res);
+      if (env.code === 200 && env.data && Array.isArray(env.data.typelist)) {
+        setCategories(env.data.typelist);
+        setCategorySource(env.data.source || '');
+      }
+    } catch {
+      // 保留已有分区列表
+    } finally {
+      if (forceRefresh) setRefreshingCategories(false);
+    }
+  }, []);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -271,6 +306,7 @@ export default function SettingsPage() {
         dlxRes,
         gemRes,
         biliRes,
+        catRes,
       ] = await Promise.all([
         apiFetch('/config/auto-upload'),
         apiFetch('/config/whisper'),
@@ -281,9 +317,10 @@ export default function SettingsPage() {
         apiFetch('/config/deeplx'),
         apiFetch('/config/gemini'),
         apiFetch('/config/bilibili'),
+        apiFetch('/category/list'),
       ]);
 
-      const [autoEnv, whisperEnv, cookiesEnv, proxyEnv, dsEnv, oaiEnv, dlxEnv, gemEnv, biliEnv] =
+      const [autoEnv, whisperEnv, cookiesEnv, proxyEnv, dsEnv, oaiEnv, dlxEnv, gemEnv, biliEnv, catEnv] =
         await Promise.all([
           readEnvelope<{ enabled: boolean }>(autoRes),
           readEnvelope<WhisperConfig>(whisperRes),
@@ -294,6 +331,7 @@ export default function SettingsPage() {
           readEnvelope<DeepLXConfig>(dlxRes),
           readEnvelope<GeminiConfig>(gemRes),
           readEnvelope<BilibiliConfig>(biliRes),
+          readEnvelope<CategoryListResponse>(catRes),
         ]);
 
       const failed: string[] = [];
@@ -315,6 +353,10 @@ export default function SettingsPage() {
       else failed.push('Gemini');
       if (biliEnv.code === 200 && biliEnv.data) setBilibili(biliEnv.data);
       else failed.push('B 站默认配置');
+      if (catEnv.code === 200 && catEnv.data && Array.isArray(catEnv.data.typelist)) {
+        setCategories(catEnv.data.typelist);
+        setCategorySource(catEnv.data.source || '');
+      }
       if (failed.length > 0) {
         showNotice('error', `部分配置加载失败：${failed.join('、')}`);
       }
@@ -326,8 +368,71 @@ export default function SettingsPage() {
   }, []);
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const tabParam = new URLSearchParams(window.location.search).get('tab');
+      if (tabParam && TABS.some((t) => t.id === tabParam)) {
+        setActiveTab(tabParam as SettingsTab);
+      }
+    }
     loadAll();
   }, [loadAll]);
+
+  const flatCategories = useMemo(() => {
+    const items: { parentId: number; parentName: string; id: number; name: string; desc?: string }[] = [];
+    for (const parent of categories) {
+      if (Array.isArray(parent.children) && parent.children.length > 0) {
+        for (const child of parent.children) {
+          items.push({
+            parentId: parent.id,
+            parentName: parent.name,
+            id: child.id,
+            name: child.name,
+            desc: child.desc,
+          });
+        }
+      } else {
+        items.push({
+          parentId: parent.id,
+          parentName: parent.name,
+          id: parent.id,
+          name: parent.name,
+          desc: parent.desc,
+        });
+      }
+    }
+    return items;
+  }, [categories]);
+
+  const matchedCategory = useMemo(
+    () => flatCategories.find((item) => item.id === bilibili.tid) || null,
+    [flatCategories, bilibili.tid]
+  );
+
+  useEffect(() => {
+    if (matchedCategory) {
+      setSelectedParentId(matchedCategory.parentId);
+    } else if (categories.length > 0 && selectedParentId === 0) {
+      setSelectedParentId(categories[0].id);
+    }
+  }, [matchedCategory, categories, selectedParentId]);
+
+  const activeParent = useMemo(
+    () => categories.find((c) => c.id === selectedParentId) || categories[0] || null,
+    [categories, selectedParentId]
+  );
+
+  const filteredCategoryMatches = useMemo(() => {
+    const q = categoryQuery.trim().toLowerCase();
+    if (!q) return [];
+    return flatCategories
+      .filter(
+        (item) =>
+          item.name.toLowerCase().includes(q) ||
+          item.parentName.toLowerCase().includes(q) ||
+          String(item.id).includes(q)
+      )
+      .slice(0, 12);
+  }, [flatCategories, categoryQuery]);
 
   const handleToggleAutoUpload = async (next: boolean) => {
     setSavingKey('auto-upload');
@@ -621,6 +726,12 @@ export default function SettingsPage() {
   };
 
   const handleSaveBilibili = async () => {
+    const parsedTid = Number(bilibili.tid);
+    if (!Number.isInteger(parsedTid) || parsedTid <= 0) {
+      showNotice('error', '请选择有效的 B 站投稿分区（分区 ID 必须为正整数）');
+      return;
+    }
+
     setSavingKey('bilibili');
     setNotice(null);
     try {
@@ -632,7 +743,7 @@ export default function SettingsPage() {
           no_reprint: bilibili.no_reprint,
           custom_title_template: bilibili.custom_title_template,
           custom_desc_template: bilibili.custom_desc_template,
-          tid: Number(bilibili.tid) || 122,
+          tid: parsedTid,
           dynamic: bilibili.dynamic,
           open_elec: bilibili.open_elec,
           selection_reserve: Number(bilibili.selection_reserve) || 0,
@@ -1331,12 +1442,28 @@ export default function SettingsPage() {
           {/* BILIBILI */}
           {activeTab === 'bilibili' && (
             <div className="glass-panel rounded-2xl p-5 space-y-5">
-              <div>
-                <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Defaults</div>
-                <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100 mt-0.5">B 站投稿默认参数</h3>
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Defaults</div>
+                  <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100 mt-0.5">B 站投稿默认参数</h3>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full border border-zinc-200 dark:border-zinc-700 px-2.5 py-0.5 text-[11px] text-zinc-600 dark:text-zinc-400">
+                    {categorySource === 'bilibili_api' ? 'B 站实时分区' : '内置常用分区'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => loadCategories(true)}
+                    disabled={refreshingCategories}
+                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 dark:border-zinc-700 px-2.5 py-1 text-xs text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${refreshingCategories ? 'animate-spin' : ''}`} />
+                    同步分区
+                  </button>
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">版权类型</label>
                   <select
@@ -1344,40 +1471,132 @@ export default function SettingsPage() {
                     onChange={(e) => setBilibili((s) => ({ ...s, copyright: Number(e.target.value) }))}
                     className="w-full rounded-lg px-3 py-2 text-sm form-input"
                   >
+                    <option value={2}>转载（搬运推荐）</option>
                     <option value={1}>自制</option>
-                    <option value={2}>转载</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">分区 ID（tid）</label>
-                  <input
-                    type="number"
-                    value={bilibili.tid}
-                    onChange={(e) => setBilibili((s) => ({ ...s, tid: Number(e.target.value) }))}
-                    className="w-full rounded-lg px-3 py-2 text-sm form-input"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">动态文案</label>
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">动态文案（可选）</label>
                   <input
                     type="text"
                     value={bilibili.dynamic}
                     onChange={(e) => setBilibili((s) => ({ ...s, dynamic: e.target.value }))}
+                    placeholder="留空则不附带额外动态文案"
                     className="w-full rounded-lg px-3 py-2 text-sm form-input"
                   />
                 </div>
               </div>
 
+              {/* 分区选择器：一级/二级联动 + 快速搜索 */}
+              <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/40 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                    投稿分区（tid）
+                  </label>
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/10 px-2.5 py-0.5 text-xs font-medium text-indigo-700 dark:text-indigo-300">
+                    {matchedCategory
+                      ? `${matchedCategory.parentName} → ${matchedCategory.name} · tid ${matchedCategory.id}`
+                      : `当前分区 · tid ${bilibili.tid || '未选择'}`}
+                  </span>
+                </div>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={categoryQuery}
+                    onChange={(e) => setCategoryQuery(e.target.value)}
+                    placeholder="快速搜索分区名或 tid（例如：数码、日常、野生技能、122）"
+                    className="w-full rounded-lg pl-8 pr-3 py-1.5 text-xs form-input"
+                  />
+                </div>
+
+                {filteredCategoryMatches.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {filteredCategoryMatches.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedParentId(item.parentId);
+                          setBilibili((s) => ({ ...s, tid: item.id }));
+                          setCategoryQuery('');
+                        }}
+                        className={`rounded-lg px-2.5 py-1 text-xs border transition-colors ${
+                          bilibili.tid === item.id
+                            ? 'border-indigo-500 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                            : 'border-zinc-200 dark:border-zinc-700 bg-white/80 dark:bg-zinc-800/70 text-zinc-700 dark:text-zinc-300 hover:border-indigo-400'
+                        }`}
+                      >
+                        {item.parentName} → {item.name} ({item.id})
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">一级分区</label>
+                    <select
+                      value={activeParent?.id ?? ''}
+                      onChange={(e) => {
+                        const parentId = Number(e.target.value);
+                        setSelectedParentId(parentId);
+                        const nextParent = categories.find((c) => c.id === parentId);
+                        const firstChild = nextParent?.children?.[0];
+                        if (firstChild) {
+                          setBilibili((s) => ({ ...s, tid: firstChild.id }));
+                        } else if (nextParent) {
+                          setBilibili((s) => ({ ...s, tid: nextParent.id }));
+                        }
+                      }}
+                      className="w-full rounded-lg px-3 py-2 text-sm form-input"
+                    >
+                      {categories.map((parent) => (
+                        <option key={parent.id} value={parent.id}>
+                          {parent.name} ({parent.id})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">二级分区（tid）</label>
+                    <select
+                      value={bilibili.tid}
+                      onChange={(e) => setBilibili((s) => ({ ...s, tid: Number(e.target.value) }))}
+                      className="w-full rounded-lg px-3 py-2 text-sm form-input"
+                    >
+                      {!matchedCategory && bilibili.tid > 0 && (
+                        <option value={bilibili.tid}>当前自定义分区 ({bilibili.tid})</option>
+                      )}
+                      {(activeParent?.children && activeParent.children.length > 0
+                        ? activeParent.children
+                        : activeParent
+                          ? [activeParent]
+                          : []
+                      ).map((child) => (
+                        <option key={child.id} value={child.id}>
+                          {child.name} ({child.id})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
               {bilibili.copyright === 2 && (
                 <div>
-                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">转载来源</label>
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">转载来源（可选）</label>
                   <input
                     type="text"
                     value={bilibili.source}
                     onChange={(e) => setBilibili((s) => ({ ...s, source: e.target.value }))}
                     className="w-full rounded-lg px-3 py-2 text-sm form-input"
-                    placeholder="https://www.youtube.com/..."
+                    placeholder="留空时自动填充原视频链接（推荐）"
                   />
+                  <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    留空会自动使用原视频 URL（如 https://www.youtube.com/watch?v=...）；仅需统一固定来源时填写。
+                  </p>
                 </div>
               )}
 
@@ -1404,23 +1623,51 @@ export default function SettingsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {[
-                  { label: '禁止转载', checked: bilibili.no_reprint === 1, onChange: (v: boolean) => setBilibili((s) => ({ ...s, no_reprint: v ? 1 : 0 })) },
-                  { label: '开启充电面板', checked: bilibili.open_elec === 1, onChange: (v: boolean) => setBilibili((s) => ({ ...s, open_elec: v ? 1 : 0 })) },
-                  { label: '展示精选评论', checked: bilibili.up_selection_reply === 1, onChange: (v: boolean) => setBilibili((s) => ({ ...s, up_selection_reply: v ? 1 : 0 })) },
-                  { label: '关闭评论区', checked: bilibili.up_close_reply === 1, onChange: (v: boolean) => setBilibili((s) => ({ ...s, up_close_reply: v ? 1 : 0 })) },
-                  { label: '关闭打赏', checked: bilibili.up_close_reward === 1, onChange: (v: boolean) => setBilibili((s) => ({ ...s, up_close_reward: v ? 1 : 0 })) },
-                ].map((item) => (
-                  <div
-                    key={item.label}
-                    className="flex items-center justify-between rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/50 px-4 py-3"
-                  >
-                    <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">{item.label}</span>
-                    <Toggle checked={item.checked} onChange={item.onChange} />
+              {/* 生效开关 */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex items-center justify-between rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/50 px-4 py-3">
+                  <div>
+                    <div className="text-xs font-medium text-zinc-700 dark:text-zinc-300">禁止转载</div>
+                    {bilibili.copyright === 2 && (
+                      <div className="text-[11px] text-zinc-500 dark:text-zinc-400">仅自制模式生效</div>
+                    )}
                   </div>
-                ))}
+                  <Toggle
+                    checked={bilibili.no_reprint === 1}
+                    disabled={bilibili.copyright === 2}
+                    onChange={(v) => setBilibili((s) => ({ ...s, no_reprint: v ? 1 : 0 }))}
+                  />
+                </div>
+                <div className="flex items-center justify-between rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/50 px-4 py-3">
+                  <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">开启充电面板</span>
+                  <Toggle
+                    checked={bilibili.open_elec === 1}
+                    onChange={(v) => setBilibili((s) => ({ ...s, open_elec: v ? 1 : 0 }))}
+                  />
+                </div>
               </div>
+
+              {/* 预留高级开关（SDK 暂未生效） */}
+              <details className="rounded-xl border border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-zinc-900/30 px-4 py-3">
+                <summary className="cursor-pointer text-xs font-medium text-zinc-500 dark:text-zinc-400 select-none">
+                  预留高级开关（当前 B 站 SDK 暂未生效，仅写入配置）
+                </summary>
+                <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {[
+                    { label: '展示精选评论', checked: bilibili.up_selection_reply === 1, onChange: (v: boolean) => setBilibili((s) => ({ ...s, up_selection_reply: v ? 1 : 0 })) },
+                    { label: '关闭评论区', checked: bilibili.up_close_reply === 1, onChange: (v: boolean) => setBilibili((s) => ({ ...s, up_close_reply: v ? 1 : 0 })) },
+                    { label: '关闭打赏', checked: bilibili.up_close_reward === 1, onChange: (v: boolean) => setBilibili((s) => ({ ...s, up_close_reward: v ? 1 : 0 })) },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className="flex items-center justify-between rounded-xl border border-zinc-200/70 dark:border-zinc-800 bg-white/50 dark:bg-zinc-900/40 px-3.5 py-2.5"
+                    >
+                      <span className="text-xs text-zinc-600 dark:text-zinc-400">{item.label}</span>
+                      <Toggle checked={item.checked} onChange={item.onChange} />
+                    </div>
+                  ))}
+                </div>
+              </details>
 
               <div className="flex justify-end">
                 <button

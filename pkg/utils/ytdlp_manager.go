@@ -1,11 +1,8 @@
 package utils
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,108 +13,81 @@ import (
 	"go.uber.org/zap"
 )
 
-// YtDlpManager yt-dlp 管理器
+// ExecutableLookPath abstracts exec.LookPath for testing.
+type ExecutableLookPath func(string) (string, error)
+
+// YtDlpManager detects an already-installed yt-dlp binary on the host.
+// Runtime auto-download is intentionally disabled; yt-dlp must be installed manually.
 type YtDlpManager struct {
 	logger     *zap.SugaredLogger
 	installDir string
 	binaryPath string
-	proxyURL   string
 }
 
-// SetProxy 设置用于检查更新与下载 yt-dlp 的代理地址。
-func (m *YtDlpManager) SetProxy(proxyURL string) {
-	m.proxyURL = strings.TrimSpace(proxyURL)
-}
-
-func (m *YtDlpManager) httpClient(timeout time.Duration) *http.Client {
-	client := &http.Client{Timeout: timeout}
-	if m.proxyURL == "" {
-		return client
-	}
-	parsed, err := url.Parse(m.proxyURL)
-	if err != nil || parsed.Host == "" {
-		return client
-	}
-	if base, ok := http.DefaultTransport.(*http.Transport); ok {
-		tr := base.Clone()
-		tr.Proxy = http.ProxyURL(parsed)
-		client.Transport = tr
-	} else {
-		client.Transport = &http.Transport{Proxy: http.ProxyURL(parsed)}
-	}
-	return client
-}
-
-// GitHubRelease GitHub发布信息
-type GitHubRelease struct {
-	TagName string `json:"tag_name"`
-	Assets  []struct {
-		Name               string `json:"name"`
-		BrowserDownloadURL string `json:"browser_download_url"`
-	} `json:"assets"`
-}
-
-// NewYtDlpManager 创建 yt-dlp 管理器
+// NewYtDlpManager creates a yt-dlp detector.
+// installDir may be empty (defaults to ~/opt/yt-dlp), a directory containing yt-dlp(.exe),
+// or a direct path to the yt-dlp executable file.
 func NewYtDlpManager(logger *zap.SugaredLogger, installDir string) *YtDlpManager {
-	if installDir == "" {
-		// 默认安装目录
-		homeDir, _ := os.UserHomeDir()
-		installDir = filepath.Join(homeDir, "opt", "yt-dlp")
+	if logger == nil {
+		logger = zap.NewNop().Sugar()
 	}
 
-	binaryPath := filepath.Join(installDir, "yt-dlp")
+	trimmed := strings.TrimSpace(installDir)
+	binaryName := "yt-dlp"
 	if runtime.GOOS == "windows" {
-		binaryPath += ".exe"
+		binaryName = "yt-dlp.exe"
+	}
+
+	var binaryPath string
+	if trimmed != "" {
+		if info, err := os.Stat(trimmed); err == nil && !info.IsDir() {
+			binaryPath = trimmed
+			trimmed = filepath.Dir(trimmed)
+		} else {
+			binaryPath = filepath.Join(trimmed, binaryName)
+		}
+	} else {
+		homeDir, _ := os.UserHomeDir()
+		trimmed = filepath.Join(homeDir, "opt", "yt-dlp")
+		binaryPath = filepath.Join(trimmed, binaryName)
 	}
 
 	return &YtDlpManager{
 		logger:     logger,
-		installDir: installDir,
+		installDir: trimmed,
 		binaryPath: binaryPath,
 	}
 }
 
-// CheckAndInstall 检查并自动安装 yt-dlp
-func (m *YtDlpManager) CheckAndInstall() error {
-	m.logger.Info("🔍 检查 yt-dlp 安装状态...")
-
-	// 1. 检查是否已安装
-	if m.IsInstalled() {
-		m.logger.Info("✅ yt-dlp 已安装")
-		return m.checkVersion()
-	}
-
-	m.logger.Info("⚠️  yt-dlp 未找到，开始自动安装...")
-
-	// 2. 自动安装
-	if err := m.Install(); err != nil {
-		return fmt.Errorf("自动安装 yt-dlp 失败: %v", err)
-	}
-
-	m.logger.Info("✅ yt-dlp 安装完成")
-	return nil
-}
-
-// IsInstalled 检查 yt-dlp 是否已安装
+// IsInstalled checks whether yt-dlp is installed in the configured directory, common system locations, or PATH.
 func (m *YtDlpManager) IsInstalled() bool {
-	// 检查常见安装位置
 	possiblePaths := []string{
-		m.binaryPath,                            // 自定义安装路径
-		"/usr/local/bin/yt-dlp",                 // Homebrew macOS
-		"/opt/homebrew/bin/yt-dlp",              // Homebrew Apple Silicon
-		"/usr/bin/yt-dlp",                       // 系统安装
-		"C:\\Program Files\\yt-dlp\\yt-dlp.exe", // Windows
+		m.binaryPath, // 配置目录 / 默认 ~/opt/yt-dlp/yt-dlp(.exe)
+	}
+	if runtime.GOOS != "windows" {
+		if homeDir, err := os.UserHomeDir(); err == nil && homeDir != "" {
+			possiblePaths = append(possiblePaths, filepath.Join(homeDir, ".local", "bin", "yt-dlp"))
+		}
+		possiblePaths = append(possiblePaths,
+			"/usr/local/bin/yt-dlp",    // Homebrew macOS / 手动安装
+			"/opt/homebrew/bin/yt-dlp", // Homebrew Apple Silicon
+			"/usr/bin/yt-dlp",          // 系统包管理器安装
+		)
+	} else {
+		possiblePaths = append(possiblePaths, "C:\\Program Files\\yt-dlp\\yt-dlp.exe")
 	}
 
 	for _, path := range possiblePaths {
-		if _, err := os.Stat(path); err == nil {
+		if path == "" {
+			continue
+		}
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
 			m.binaryPath = path
 			m.logger.Debugf("找到 yt-dlp: %s", path)
 			return true
 		}
 	}
 
-	// 尝试从 PATH 查找
 	if path, err := exec.LookPath("yt-dlp"); err == nil {
 		m.binaryPath = path
 		m.logger.Debugf("通过 PATH 找到 yt-dlp: %s", path)
@@ -127,222 +97,58 @@ func (m *YtDlpManager) IsInstalled() bool {
 	return false
 }
 
-// GetBinaryPath 获取 yt-dlp 二进制文件路径
+// GetBinaryPath returns the detected yt-dlp binary path.
 func (m *YtDlpManager) GetBinaryPath() string {
 	return m.binaryPath
 }
 
-// Install 下载并安装 yt-dlp
-func (m *YtDlpManager) Install() error {
-	m.logger.Info("📥 开始下载 yt-dlp...")
-
-	// 1. 获取最新版本信息
-	release, err := m.getLatestRelease()
-	if err != nil {
-		return fmt.Errorf("获取最新版本信息失败: %v", err)
-	}
-
-	m.logger.Infof("🔄 最新版本: %s", release.TagName)
-
-	// 2. 选择合适的下载链接
-	downloadURL, err := m.getDownloadURL(release)
-	if err != nil {
-		return fmt.Errorf("获取下载链接失败: %v", err)
-	}
-
-	// 3. 创建安装目录
-	if err := os.MkdirAll(m.installDir, 0755); err != nil {
-		return fmt.Errorf("创建安装目录失败: %v", err)
-	}
-
-	// 4. 下载文件
-	if err := m.downloadFile(downloadURL); err != nil {
-		return fmt.Errorf("下载文件失败: %v", err)
-	}
-
-	// 5. 设置执行权限 (非 Windows)
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(m.binaryPath, 0755); err != nil {
-			return fmt.Errorf("设置执行权限失败: %v", err)
-		}
-	}
-
-	// 6. 验证安装
+// GetVersion runs `yt-dlp --version` with a short timeout and returns the trimmed version string.
+func (m *YtDlpManager) GetVersion() (string, error) {
 	if !m.IsInstalled() {
-		return fmt.Errorf("安装验证失败")
+		return "", fmt.Errorf("yt-dlp 未安装")
 	}
-
-	return nil
-}
-
-// getLatestRelease 获取最新版本信息
-func (m *YtDlpManager) getLatestRelease() (*GitHubRelease, error) {
-	url := "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
-
-	client := m.httpClient(30 * time.Second)
-	resp, err := client.Get(url)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API 请求失败: %d", resp.StatusCode)
-	}
-
-	var release GitHubRelease
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		return nil, err
-	}
-
-	return &release, nil
-}
-
-// getDownloadURL 根据系统选择合适的下载链接
-func (m *YtDlpManager) getDownloadURL(release *GitHubRelease) (string, error) {
-	var targetName string
-
-	switch runtime.GOOS {
-	case "windows":
-		switch runtime.GOARCH {
-		case "amd64":
-			targetName = "yt-dlp.exe"
-		case "arm64":
-			targetName = "yt-dlp_win_arm64.exe"
-		case "386":
-			targetName = "yt-dlp_win32.exe"
-		default:
-			targetName = "yt-dlp.exe" // 默认
-		}
-	case "darwin":
-		switch runtime.GOARCH {
-		case "amd64":
-			targetName = "yt-dlp_macos"
-		case "arm64":
-			targetName = "yt-dlp_macos" // Apple Silicon 也使用同一个版本
-		default:
-			targetName = "yt-dlp_macos"
-		}
-	case "linux":
-		switch runtime.GOARCH {
-		case "amd64":
-			targetName = "yt-dlp_linux"
-		case "arm64":
-			targetName = "yt-dlp_linux_aarch64"
-		case "arm":
-			targetName = "yt-dlp_linux_armv7l"
-		default:
-			targetName = "yt-dlp_linux"
-		}
-	default:
-		return "", fmt.Errorf("不支持的操作系统: %s", runtime.GOOS)
-	}
-
-	// 查找匹配的资源
-	for _, asset := range release.Assets {
-		if asset.Name == targetName {
-			return asset.BrowserDownloadURL, nil
-		}
-	}
-
-	return "", fmt.Errorf("未找到适合 %s/%s 的下载文件", runtime.GOOS, runtime.GOARCH)
-}
-
-// downloadFile 下载文件
-func (m *YtDlpManager) downloadFile(url string) error {
-	m.logger.Infof("📥 下载中: %s", url)
-
-	client := m.httpClient(5 * time.Minute)
-	resp, err := client.Get(url)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载失败，状态码: %d", resp.StatusCode)
-	}
-
-	// 创建临时文件
-	tempFile := m.binaryPath + ".tmp"
-	out, err := os.Create(tempFile)
-	if err != nil {
-		return err
-	}
-	// 下载文件并显示进度
-	_, err = io.Copy(out, resp.Body)
-	if err != nil {
-		_ = out.Close()
-		os.Remove(tempFile)
-		return err
-	}
-	if err := out.Close(); err != nil {
-		os.Remove(tempFile)
-		return err
-	}
-
-	// 移动到最终位置（先关闭文件句柄，避免 Windows 下 rename 失败）
-	if err := os.Rename(tempFile, m.binaryPath); err != nil {
-		os.Remove(tempFile)
-		return err
-	}
-
-	return nil
-}
-
-// checkVersion 检查版本信息
-func (m *YtDlpManager) checkVersion() error {
-	cmd := exec.Command(m.binaryPath, "--version")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, m.binaryPath, "--version")
 	output, err := cmd.Output()
 	if err != nil {
-		m.logger.Warnf("⚠️  无法获取 yt-dlp 版本信息: %v", err)
-		return nil
+		return "", fmt.Errorf("获取 yt-dlp 版本失败: %w", err)
 	}
-
-	version := strings.TrimSpace(string(output))
-	m.logger.Infof("📋 当前 yt-dlp 版本: %s", version)
-	return nil
+	return strings.TrimSpace(string(output)), nil
 }
 
-// Update 更新 yt-dlp 到最新版本
-func (m *YtDlpManager) Update() error {
-	m.logger.Info("🔄 更新 yt-dlp...")
-
-	// 备份当前版本
-	backupPath := m.binaryPath + ".backup"
-	if err := os.Rename(m.binaryPath, backupPath); err != nil {
-		m.logger.Warnf("⚠️  无法备份当前版本: %v", err)
+// NormalizeExecutablePath returns an absolute path when possible.
+func NormalizeExecutablePath(path string) string {
+	if path == "" || filepath.IsAbs(path) {
+		return path
 	}
-
-	// 安装最新版本
-	if err := m.Install(); err != nil {
-		// 恢复备份
-		if _, statErr := os.Stat(backupPath); statErr == nil {
-			os.Rename(backupPath, m.binaryPath)
-		}
-		return err
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return path
 	}
-
-	// 删除备份
-	if _, err := os.Stat(backupPath); err == nil {
-		os.Remove(backupPath)
-	}
-
-	m.logger.Info("✅ yt-dlp 更新完成")
-	return nil
+	return absPath
 }
 
-// Validate 验证 yt-dlp 是否正常工作
-func (m *YtDlpManager) Validate() error {
-	if !m.IsInstalled() {
-		return fmt.Errorf("yt-dlp 未安装")
+// ResolveYtDlpBinary resolves the host yt-dlp binary path using YtDlpManager.
+func ResolveYtDlpBinary(logger *zap.SugaredLogger, installDir string) (string, error) {
+	manager := NewYtDlpManager(logger, installDir)
+	if manager.IsInstalled() {
+		return NormalizeExecutablePath(manager.GetBinaryPath()), nil
 	}
+	return "", fmt.Errorf("未找到 yt-dlp，请手动安装 yt-dlp 并加入 PATH，或将 yt_dlp_path 配置为 yt-dlp 安装目录（默认依次搜索 yt_dlp_path、~/opt/yt-dlp/、~/.local/bin/、系统常见路径与 PATH）")
+}
 
-	// 运行简单的测试命令
-	cmd := exec.Command(m.binaryPath, "--help")
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("yt-dlp 运行测试失败: %v", err)
+// AppendYtDlpRuntimeArgs appends Node.js JS runtime arguments for YouTube challenge solving when node is available.
+func AppendYtDlpRuntimeArgs(args []string, lookPath ExecutableLookPath) []string {
+	if lookPath == nil {
+		lookPath = exec.LookPath
 	}
-
-	return nil
+	nodePath, err := lookPath("node")
+	if err != nil || nodePath == "" {
+		return args
+	}
+	return append(args,
+		"--js-runtime", "node:"+nodePath,
+		"--remote-components", "ejs:github",
+	)
 }

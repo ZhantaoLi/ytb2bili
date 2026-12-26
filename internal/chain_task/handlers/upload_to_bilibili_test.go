@@ -215,3 +215,54 @@ func TestFindLocalCoverImageHandlesMissingDirectory(t *testing.T) {
 		t.Fatalf("findLocalCoverImage() = %q, want empty for missing directory", got)
 	}
 }
+
+func TestBuildStudioInfoDefaultsToReprintWithEmptyDynamicAndAutoSource(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if err := db.AutoMigrate(&model.SavedVideo{}); err != nil {
+		t.Fatalf("migrate db: %v", err)
+	}
+
+	video := &model.SavedVideo{
+		VideoID:        "reprint-default-video",
+		URL:            "https://www.youtube.com/watch?v=reprint-default-video",
+		GeneratedTitle: "测试标题",
+		GeneratedDesc:  "测试简介",
+		GeneratedTags:  "测试,视频",
+		Status:         "200",
+	}
+	if err := db.Create(video).Error; err != nil {
+		t.Fatalf("create video: %v", err)
+	}
+
+	cfg := types.NewDefaultConfig()
+	task := &UploadToBilibili{
+		BaseTask: base.BaseTask{
+			StateManager: &manager.StateManager{
+				VideoID:    video.VideoID,
+				CurrentDir: t.TempDir(),
+			},
+		},
+		App:               &core.AppServer{Config: cfg, Logger: zap.NewNop().Sugar()},
+		SavedVideoService: services.NewSavedVideoService(db),
+	}
+
+	studio := task.buildStudioInfo(&bilibili.Video{Title: "part-1"}, "", map[string]interface{}{})
+	if studio.Copyright != 2 {
+		t.Fatalf("studio.Copyright = %d, want 2 (转载)", studio.Copyright)
+	}
+	if studio.NoReprint != 0 {
+		t.Fatalf("studio.NoReprint = %d, want 0", studio.NoReprint)
+	}
+	if studio.Tid != 122 {
+		t.Fatalf("studio.Tid = %d, want 122", studio.Tid)
+	}
+	if studio.Dynamic != "" {
+		t.Fatalf("studio.Dynamic = %q, want empty", studio.Dynamic)
+	}
+	if studio.Source != video.URL {
+		t.Fatalf("studio.Source = %q, want auto-filled %q", studio.Source, video.URL)
+	}
+}

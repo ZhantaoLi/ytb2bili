@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/manager"
+	"github.com/ZhantaoLi/ytb2bili/internal/core"
+	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
+	"go.uber.org/zap"
 )
 
 func TestFormatDownloadErrorIncludesYtDlpStderr(t *testing.T) {
@@ -175,5 +178,63 @@ func TestResolveDouyinURLFallback(t *testing.T) {
 		if got := task.resolveDouyinURL(); got != tc.want {
 			t.Fatalf("resolveDouyinURL(%q) = %q, want %q", tc.videoID, got, tc.want)
 		}
+	}
+}
+
+func TestBuildYtDlpAuthAttempts_ConvertsHeaderCookiesAndCleansUp(t *testing.T) {
+	tmpDir := t.TempDir()
+	cookieFile := filepath.Join(tmpDir, "cookies.txt")
+	if err := os.WriteFile(cookieFile, []byte("Cookie: SID=abc=123; __Secure-1PSID=sec; __Host-GAPS=host"), 0600); err != nil {
+		t.Fatalf("write header cookies: %v", err)
+	}
+
+	cfg := types.NewDefaultConfig()
+	cfg.Path = filepath.Join(tmpDir, "config.toml")
+	cfg.DataPath = filepath.Join(tmpDir, "data")
+	task := NewDownloadVideo("download", &core.AppServer{Config: cfg, Logger: zap.NewNop().Sugar()}, &manager.StateManager{VideoID: "dQw4w9WgXcQ"}, nil, nil)
+
+	attempts, cleanup := task.buildYtDlpAuthAttempts()
+	if len(attempts) != 2 || len(attempts[0].args) != 2 || attempts[0].args[0] != "--cookies" {
+		cleanup()
+		t.Fatalf("expected converted cookies attempt + Chrome fallback, got %#v", attempts)
+	}
+	tmpCookiesPath := attempts[0].args[1]
+	if tmpCookiesPath == cookieFile {
+		cleanup()
+		t.Fatal("expected a converted temp file path rather than raw header cookies.txt")
+	}
+	data, err := os.ReadFile(tmpCookiesPath)
+	if err != nil {
+		cleanup()
+		t.Fatalf("read converted temp cookies: %v", err)
+	}
+	if !strings.HasPrefix(string(data), "# Netscape HTTP Cookie File\n") {
+		cleanup()
+		t.Fatalf("converted temp file missing Netscape header:\n%s", string(data))
+	}
+
+	cleanup()
+	if _, err := os.Stat(tmpCookiesPath); !os.IsNotExist(err) {
+		t.Fatalf("expected temp cookies file to be removed after cleanup, err=%v", err)
+	}
+}
+
+func TestBuildYtDlpAuthAttempts_SkipsInvalidCookiesFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	cookieFile := filepath.Join(tmpDir, "cookies.txt")
+	if err := os.WriteFile(cookieFile, []byte("invalid content without equals or tabs\n"), 0600); err != nil {
+		t.Fatalf("write invalid cookies: %v", err)
+	}
+
+	cfg := types.NewDefaultConfig()
+	cfg.Path = filepath.Join(tmpDir, "config.toml")
+	cfg.DataPath = filepath.Join(tmpDir, "data")
+	task := NewDownloadVideo("download", &core.AppServer{Config: cfg, Logger: zap.NewNop().Sugar()}, &manager.StateManager{VideoID: "dQw4w9WgXcQ"}, nil, nil)
+
+	attempts, cleanup := task.buildYtDlpAuthAttempts()
+	defer cleanup()
+
+	if len(attempts) != 1 || strings.Join(attempts[0].args, " ") != "--cookies-from-browser chrome" {
+		t.Fatalf("expected invalid cookies file to be skipped and fall back to Chrome, got %#v", attempts)
 	}
 }

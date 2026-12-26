@@ -71,15 +71,15 @@ analyze_video = true
 video_sample_frames = 0
 
 [BilibiliConfig]
-copyright = 1
+copyright = 2
 source = ""
-no_reprint = 1
+no_reprint = 0
 use_original_title = false
 use_original_desc = false
 custom_title_template = ""
 custom_desc_template = ""
 tid = 122
-dynamic = "发布了新视频！"
+dynamic = ""
 open_elec = 0
 selection_reserve = 0
 up_selection_reply = 0

@@ -219,8 +219,29 @@ type OpenAICompatibleConfig struct {
 	Temperature float64 `toml:"temperature"` // 温度参数（0-2）
 }
 
+// DefaultBilibiliConfig 返回 B 站投稿默认参数（搬运场景默认转载模式）。
+func DefaultBilibiliConfig() BilibiliConfig {
+	return BilibiliConfig{
+		Copyright:           2,   // 默认转载（搬运场景）
+		Source:              "",  // 留空时投稿阶段自动填入原视频 URL
+		NoReprint:           0,   // 默认关闭禁止转载
+		UseOriginalTitle:    false,
+		UseOriginalDesc:     false,
+		CustomTitleTemplate: "",
+		CustomDescTemplate:  "",
+		Tid:                 122, // 默认分区：知识 → 野生技能协会（生活 → 日常为 21）
+		Dynamic:             "",  // 默认留空
+		OpenElec:            0,   // 默认关闭充电
+		SelectionReserve:    0,   // 默认不参与活动
+		UpSelectionReply:    0,   // 默认不展示推荐评论
+		UpCloseReply:        0,   // 默认开启评论
+		UpCloseReward:       1,   // 默认关闭打赏
+	}
+}
+
 // NewDefaultConfig 创建默认配置
 func NewDefaultConfig() *AppConfig {
+	defaultBili := DefaultBilibiliConfig()
 	return &AppConfig{
 		Listen:      ":8096",
 		Environment: "development",
@@ -310,21 +331,7 @@ func NewDefaultConfig() *AppConfig {
 		},
 
 		// Bilibili 配置（默认值，可被 config.toml 覆盖）
-		BilibiliConfig: &BilibiliConfig{
-			Copyright:          1, // 默认自制
-			Source:             "",
-			NoReprint:          1,         // 默认禁止转载
-			UseOriginalTitle:   false,     // 默认使用生成/翻译后的中文标题
-			UseOriginalDesc:    false,     // 默认使用生成/翻译后的中文简介
-			CustomDescTemplate: "",        // 默认不使用自定义模板
-			Tid:                122,       // 默认分区：日常
-			Dynamic:            "发布了新视频！", // 默认动态
-			OpenElec:           0,         // 默认关闭充电
-			SelectionReserve:   0,         // 默认不参与活动
-			UpSelectionReply:   0,         // 默认不展示推荐评论
-			UpCloseReply:       0,         // 默认开启评论
-			UpCloseReward:      1,         // 默认关闭打赏
-		},
+		BilibiliConfig: &defaultBili,
 
 		// // OpenAI 兼容 API 配置（默认值，可被 config.toml 覆盖）
 		OpenAICompatibleConfig: &OpenAICompatibleConfig{
@@ -602,12 +609,12 @@ func (c *AppConfig) GetGeminiConfig() GeminiConfig {
 // GetBilibiliConfig 返回 Bilibili 配置的线程安全值拷贝。
 func (c *AppConfig) GetBilibiliConfig() BilibiliConfig {
 	if c == nil {
-		return BilibiliConfig{}
+		return DefaultBilibiliConfig()
 	}
 	c.RLock()
 	defer c.RUnlock()
 	if c.BilibiliConfig == nil {
-		return BilibiliConfig{}
+		return DefaultBilibiliConfig()
 	}
 	return *c.BilibiliConfig
 }

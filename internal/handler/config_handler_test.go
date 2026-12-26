@@ -292,3 +292,42 @@ func TestConfigValidationReturns400AndDeepSeekHasApiKey(t *testing.T) {
 		t.Fatalf("expected trimmed proxy host, got %q", got)
 	}
 }
+
+func TestGetRuntimeStatusEndpoint(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg := types.NewDefaultConfig()
+	cfg.Path = filepath.Join(tmpDir, "config.toml")
+	cfg.DataPath = filepath.Join(tmpDir, "data")
+	cfg.ProxyConfig.UseProxy = true
+	cfg.ProxyConfig.ProxyHost = "http://127.0.0.1:7890"
+	cfg.AutoUpload = false
+
+	app := core.NewServer(cfg, zap.NewNop().Sugar())
+	app.Init(nil)
+	NewConfigHandler(app).RegisterRoutes(app)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/config/runtime-status", nil)
+	rec := httptest.NewRecorder()
+	app.Engine.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	var env struct {
+		Code int                   `json:"code"`
+		Data RuntimeStatusResponse `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal runtime-status: %v", err)
+	}
+	if env.Code != 200 {
+		t.Fatalf("code = %d, want 200", env.Code)
+	}
+	if !env.Data.Proxy.UseProxy || env.Data.Proxy.ProxyHost != "http://127.0.0.1:7890" {
+		t.Fatalf("unexpected proxy status: %+v", env.Data.Proxy)
+	}
+	if env.Data.AutoUpload {
+		t.Fatalf("expected auto_upload=false")
+	}
+}

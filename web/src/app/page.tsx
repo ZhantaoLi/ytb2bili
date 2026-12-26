@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { getApiBaseUrl, apiFetch } from '@/lib/api';
+import QuickStartChecklist from '@/components/onboarding/QuickStartChecklist';
 import { Plus, Youtube, Video, AlertCircle, CheckCircle, Upload, ListChecks, Clock, Settings, Link2, Twitter, LinkIcon, DownloadCloud, Lightbulb } from 'lucide-react';
 import { useState, useRef } from 'react';
 
@@ -191,6 +192,9 @@ export default function HomePage() {
 
   return (
       <div className="max-w-5xl mx-auto space-y-4 md:space-y-8 px-4 md:px-0">
+        {/* 快速上手与运行环境就绪条 */}
+        <QuickStartChecklist />
+
         {/* 主要功能区域 - Segment 切换面板 */}
         <div className="bg-gradient-to-br from-white dark:from-zinc-900/90 to-blue-50/30 dark:to-zinc-950/80 backdrop-blur-xl rounded-2xl shadow-xl dark:shadow-[0_8px_30px_rgb(0,0,0,0.4)] overflow-hidden border border-blue-100/50 dark:border-zinc-800">
           {/* Segment Control 标题栏 */}
