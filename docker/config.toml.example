@@ -104,13 +104,14 @@ auto_clean_uploaded_video = false
 retention_days = 0
 
 [TenCosConfig]
-Enabled = false
-CosBucketURL = ""
-CosSecretId = ""
-CosSecretKey = ""
-CosRegion = ""
-CosBucket = ""
-SubAppId = ""
+enabled = false
+cos_bucket_url = ""
+cos_secret_id = ""
+cos_secret_key = ""
+cos_region = ""
+cos_bucket = ""
+sub_app_id = ""
+cos_url = ""
 
 [AnalyticsConfig]
 enabled = false

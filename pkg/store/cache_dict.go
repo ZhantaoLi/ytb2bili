@@ -8,8 +8,10 @@ import (
 
 // CacheDict 临时缓存字典（内存实现）
 type CacheDict struct {
-	data map[string]*cacheItem
-	mu   sync.RWMutex
+	data      map[string]*cacheItem
+	mu        sync.RWMutex
+	stopCh    chan struct{}
+	closeOnce sync.Once
 }
 
 type cacheItem struct {
@@ -20,20 +22,33 @@ type cacheItem struct {
 // NewCacheDict 创建新的缓存字典
 func NewCacheDict() *CacheDict {
 	dict := &CacheDict{
-		data: make(map[string]*cacheItem),
+		data:   make(map[string]*cacheItem),
+		stopCh: make(chan struct{}),
 	}
-	
+
 	// 启动清理goroutine
 	go dict.cleanup()
-	
+
 	return dict
+}
+
+// Close 停止后台清理协程，释放 ticker 资源
+func (c *CacheDict) Close() {
+	if c == nil {
+		return
+	}
+	c.closeOnce.Do(func() {
+		if c.stopCh != nil {
+			close(c.stopCh)
+		}
+	})
 }
 
 // Set 设置缓存（带过期时间）
 func (c *CacheDict) Set(key string, value interface{}, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	
+
 	c.data[key] = &cacheItem{
 		value:      value,
 		expiration: time.Now().Add(ttl),
@@ -44,17 +59,17 @@ func (c *CacheDict) Set(key string, value interface{}, ttl time.Duration) {
 func (c *CacheDict) Get(key string, dest interface{}) error {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	
+
 	item, ok := c.data[key]
 	if !ok {
 		return fmt.Errorf("键不存在: %s", key)
 	}
-	
+
 	// 检查是否过期
 	if time.Now().After(item.expiration) {
 		return fmt.Errorf("缓存已过期: %s", key)
 	}
-	
+
 	// 直接赋值（假设dest是指针类型）
 	switch v := dest.(type) {
 	case *map[string]interface{}:
@@ -66,7 +81,7 @@ func (c *CacheDict) Get(key string, dest interface{}) error {
 	default:
 		return fmt.Errorf("不支持的目标类型")
 	}
-	
+
 	return nil
 }
 
@@ -74,7 +89,7 @@ func (c *CacheDict) Get(key string, dest interface{}) error {
 func (c *CacheDict) Delete(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	
+
 	delete(c.data, key)
 }
 
@@ -82,26 +97,34 @@ func (c *CacheDict) Delete(key string) {
 func (c *CacheDict) cleanup() {
 	ticker := time.NewTicker(1 * time.Minute)
 	defer ticker.Stop()
-	
-	for range ticker.C {
-		c.mu.Lock()
-		now := time.Now()
-		for key, item := range c.data {
-			if now.After(item.expiration) {
-				delete(c.data, key)
+
+	for {
+		select {
+		case <-c.stopCh:
+			return
+		case <-ticker.C:
+			c.mu.Lock()
+			now := time.Now()
+			for key, item := range c.data {
+				if now.After(item.expiration) {
+					delete(c.data, key)
+				}
 			}
+			c.mu.Unlock()
 		}
-		c.mu.Unlock()
 	}
 }
 
 // 全局绑定缓存实例
-var sharedBindingCache *CacheDict
+var (
+	sharedBindingCache     *CacheDict
+	sharedBindingCacheOnce sync.Once
+)
 
-// GetBindingCache 获取共享的绑定缓存实例
+// GetBindingCache 获取共享的绑定缓存实例（线程安全单次初始化）
 func GetBindingCache() *CacheDict {
-	if sharedBindingCache == nil {
+	sharedBindingCacheOnce.Do(func() {
 		sharedBindingCache = NewCacheDict()
-	}
+	})
 	return sharedBindingCache
 }

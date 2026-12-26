@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -57,24 +58,34 @@ func transcribeWithWhisperAPI(
 	// 大于 20MB 时自动分段切片，避免触发 OpenAI/Groq 25MB 单文件限制
 	if info.Size() > whisperAPIMaxChunkBytes {
 		segDir, segPaths, splitErr := splitAudioForWhisperAPI(audioPath, bcutSegmentSeconds)
-		if splitErr == nil && len(segPaths) > 1 {
-			defer os.RemoveAll(segDir)
-			var parts []string
-			nextIndex := 1
-			for i, seg := range segPaths {
-				srtChunk, chunkErr := callWhisperAPISingle(ctx, endpoint, cfg, proxyCfg, seg, language)
-				if chunkErr != nil {
-					return "", fmt.Errorf("Whisper API 片段 %d/%d 转录失败: %w", i+1, len(segPaths), chunkErr)
-				}
-				offsetMs := int64(i) * bcutSegmentSeconds * 1000
-				shifted, count := shiftAndRenumberSRT(srtChunk, offsetMs, nextIndex)
-				if strings.TrimSpace(shifted) != "" {
-					parts = append(parts, shifted)
-					nextIndex += count
-				}
-			}
-			return strings.Join(parts, "\n\n") + "\n", nil
+		if splitErr != nil {
+			return "", fmt.Errorf("音频超过 20MB 且切分失败，无法直接上传至 Whisper API: %w", splitErr)
 		}
+		defer os.RemoveAll(segDir)
+		if len(segPaths) == 1 {
+			return callWhisperAPISingle(ctx, endpoint, cfg, proxyCfg, segPaths[0], language)
+		}
+		var parts []string
+		nextIndex := 1
+		var offsetMs int64
+		for i, seg := range segPaths {
+			srtChunk, chunkErr := callWhisperAPISingle(ctx, endpoint, cfg, proxyCfg, seg, language)
+			if chunkErr != nil {
+				return "", fmt.Errorf("Whisper API 片段 %d/%d 转录失败: %w", i+1, len(segPaths), chunkErr)
+			}
+			shifted, count := shiftAndRenumberSRT(srtChunk, offsetMs, nextIndex)
+			if strings.TrimSpace(shifted) != "" {
+				parts = append(parts, shifted)
+				nextIndex += count
+			}
+			segDurSec := probeAudioDuration(seg)
+			if segDurSec > 0 {
+				offsetMs += int64(math.Round(segDurSec * 1000))
+			} else {
+				offsetMs += int64(bcutSegmentSeconds) * 1000
+			}
+		}
+		return strings.Join(parts, "\n\n") + "\n", nil
 	}
 
 	return callWhisperAPISingle(ctx, endpoint, cfg, proxyCfg, audioPath, language)
@@ -181,12 +192,13 @@ func callWhisperAPISingle(
 		return "", fmt.Errorf("Whisper API 返回空字幕")
 	}
 
-	// 部分兼容端点即使请求 srt 仍返回 JSON（{"text":"...", "segments":[...]}），自动转为 SRT
+	// 部分兼容端点即使请求 srt 仍返回 JSON（{"text":"...", "segments":[...]}），自动转为 SRT；解析失败则报错而非把 JSON 写进 .srt
 	if strings.HasPrefix(rawText, "{") {
 		srt, convErr := convertWhisperJSONToSRT(respBytes)
-		if convErr == nil && strings.TrimSpace(srt) != "" {
-			return srt, nil
+		if convErr != nil || strings.TrimSpace(srt) == "" {
+			return "", fmt.Errorf("Whisper API 返回了无法转换为 SRT 的 JSON 响应: %v", convErr)
 		}
+		return srt, nil
 	}
 
 	return rawText + "\n", nil
@@ -213,8 +225,8 @@ func convertWhisperJSONToSRT(raw []byte) (string, error) {
 			if text == "" {
 				continue
 			}
-			startMs := int64(seg.Start * 1000)
-			endMs := int64(seg.End * 1000)
+			startMs := int64(math.Round(seg.Start * 1000))
+			endMs := int64(math.Round(seg.End * 1000))
 			if endMs <= startMs {
 				endMs = startMs + 2000
 			}
@@ -307,19 +319,23 @@ func transcribeWithWhisperCLI(
 		return "", fmt.Errorf("本地 Whisper 模型文件不存在: %s", modelPath)
 	}
 
+	workDir, err := os.MkdirTemp(outputDir, "whisper-cli-*")
+	if err != nil {
+		return "", fmt.Errorf("创建 whisper-cli 临时目录失败: %w", err)
+	}
+	defer os.RemoveAll(workDir)
+
 	inputAudio := audioPath
-	var tempWav string
 	if strings.ToLower(filepath.Ext(audioPath)) != ".wav" {
-		tempWav = filepath.Join(outputDir, "whisper_input_16k.wav")
+		tempWav := filepath.Join(workDir, "whisper_input_16k.wav")
 		convCmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-i", audioPath, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", tempWav)
 		if out, err := convCmd.CombinedOutput(); err != nil {
 			return "", fmt.Errorf("转换 16kHz WAV 失败: %w: %s", err, strings.TrimSpace(string(out)))
 		}
-		defer os.Remove(tempWav)
 		inputAudio = tempWav
 	}
 
-	outBase := filepath.Join(outputDir, "whisper_cli_out")
+	outBase := filepath.Join(workDir, "whisper_cli_out")
 	args := []string{"-m", modelPath, "-f", inputAudio, "-osrt", "-of", outBase}
 	if baseLang := normalizeSubtitleLangBase(language); baseLang != "" && baseLang != "auto" {
 		args = append(args, "-l", baseLang)

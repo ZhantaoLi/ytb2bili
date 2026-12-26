@@ -2,12 +2,12 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -15,7 +15,6 @@ import (
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/manager"
 	"github.com/ZhantaoLi/ytb2bili/internal/core"
 	"github.com/ZhantaoLi/ytb2bili/internal/core/services"
-	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
 	"github.com/ZhantaoLi/ytb2bili/internal/storage"
 	"github.com/ZhantaoLi/ytb2bili/pkg/cos"
 	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
@@ -281,12 +280,18 @@ func (t *UploadToBilibili) Execute(context map[string]interface{}) bool {
 			}
 		}
 
-		// 更新视频状态为 300 (已上传)
-		savedVideo.Status = "300"
-		if err := t.SavedVideoService.UpdateVideo(savedVideo); err != nil {
-			t.App.Logger.Errorf("❌ 保存上传结果到数据库失败: %v", err)
-		} else {
-			t.App.Logger.Info("✅ 上传结果已保存到数据库，状态已更新为 300")
+		// 仅回写 BVID/AID，不在此处覆盖 status，由调用方（UploadScheduler / RunSingleTaskStep）原子推进为 300 或 400
+		if t.SavedVideoService != nil && t.SavedVideoService.DB != nil {
+			if err := t.SavedVideoService.DB.Model(&model.SavedVideo{}).
+				Where("id = ?", savedVideo.ID).
+				UpdateColumns(map[string]interface{}{
+					"bili_bvid": savedVideo.BiliBVID,
+					"bili_aid":  savedVideo.BiliAID,
+				}).Error; err != nil {
+				t.App.Logger.Errorf("❌ 保存上传 BVID/AID 到数据库失败: %v", err)
+			} else {
+				t.App.Logger.Info("✅ 上传 BVID/AID 已保存到数据库")
+			}
 		}
 	}
 
@@ -373,14 +378,8 @@ func isUsableLocalFile(path string) bool {
 	return err == nil && !info.IsDir() && info.Size() > 0
 }
 
-// buildStudioInfo 构建投稿信息
+// buildStudioInfo 构建投稿信息（与预览接口共用 ResolveEffectiveUploadConfig，保证模板、尾注、截断和单视频覆盖完全一致）
 func (t *UploadToBilibili) buildStudioInfo(video *bilibili.Video, coverURL string, context map[string]interface{}) *bilibili.Studio {
-	// 默认值
-	title := t.StateManager.VideoID
-	desc := "自动上传的视频"
-	tags := "视频"
-
-	// 从数据库查询视频的标题和描述信息
 	var savedVideo *model.SavedVideo
 	var err error
 	if t.SavedVideoService != nil {
@@ -390,181 +389,19 @@ func (t *UploadToBilibili) buildStudioInfo(video *bilibili.Video, coverURL strin
 	}
 	if err != nil {
 		t.App.Logger.Warnf("⚠️ 无法从数据库获取视频信息: %v，将使用默认值", err)
-	} else {
-		// 此处不再重复调用 fetchAndSaveMetadata，已在 Execute 中处理
+		savedVideo = &model.SavedVideo{VideoID: t.StateManager.VideoID}
+	}
 
-		// 清理标题中的标签（#hashtag）
-		cleanTitle := func(title string) string {
-			// 使用正则表达式移除 #标签
-			re := regexp.MustCompile(`\s*#[^\s#]+`)
-			cleaned := re.ReplaceAllString(title, "")
-			// 清理多余的空格
-			cleaned = strings.TrimSpace(cleaned)
-			// 将多个连续空格替换为单个空格
-			re2 := regexp.MustCompile(`\s+`)
-			cleaned = re2.ReplaceAllString(cleaned, " ")
-			return cleaned
-		}
-
-		// 根据配置选择标题来源
-		biliConfig := t.App.Config.GetBilibiliConfig()
-		generatedTitle := strings.TrimSpace(savedVideo.GeneratedTitle)
-		cleanedOriginalTitle := cleanTitle(savedVideo.Title)
-		if biliConfig.CustomTitleTemplate != "" {
-			// 使用自定义标题模板
-			title = biliConfig.CustomTitleTemplate
-			title = strings.ReplaceAll(title, "{original_title}", cleanedOriginalTitle)
-			title = strings.ReplaceAll(title, "{ai_title}", generatedTitle)
-			t.App.Logger.Infof("✓ 使用自定义标题模板: %s", title)
-		} else if generatedTitle != "" {
-			title = generatedTitle
-			t.App.Logger.Infof("✓ 使用生成/翻译后的标题: %s", title)
-		} else {
-			if cleanedOriginalTitle != "" {
-				title = cleanedOriginalTitle
-				t.App.Logger.Infof("✓ 生成标题不存在，回退使用原始标题（已清理标签）: %s", title)
-			}
-		}
-
-		// B站标题长度限制（80个字符）
-		const maxTitleLength = 80
-		titleRunes := []rune(title)
-		if len(titleRunes) > maxTitleLength {
-			title = string(titleRunes[:maxTitleLength])
-			t.App.Logger.Warnf("⚠️ 标题过长，已截断至 %d 字符: %s", maxTitleLength, title)
-		}
-		t.App.Logger.Infof("📝 标题长度: %d/%d 字符", len([]rune(title)), maxTitleLength)
-
-		// 过滤无效的描述（YouTube的默认描述）
-		isValidDescription := func(desc string) bool {
-			if desc == "" {
-				return false
-			}
-			// 过滤YouTube的默认描述
-			invalidDescriptions := []string{
-				"YouTube",
-				"自动上传的视频",
-				"Uploaded by",
-				"Auto-generated",
-			}
-			for _, invalid := range invalidDescriptions {
-				if strings.Contains(desc, invalid) && len(desc) < 50 {
-					return false
-				}
-			}
-			return true
-		}
-
-		// 根据配置选择描述来源
-		generatedDesc := strings.TrimSpace(savedVideo.GeneratedDesc)
-		if biliConfig.CustomDescTemplate != "" {
-			// 使用自定义模板
-			desc = biliConfig.CustomDescTemplate
-			desc = strings.ReplaceAll(desc, "{original_desc}", savedVideo.Description)
-			desc = strings.ReplaceAll(desc, "{ai_desc}", generatedDesc)
-			t.App.Logger.Infof("✓ 使用自定义描述模板")
-		} else if generatedDesc != "" {
-			desc = generatedDesc
-			t.App.Logger.Infof("✓ 使用生成/翻译后的简介")
-		} else if biliConfig.UseOriginalDesc {
-			// 配置为使用原始描述
-			if isValidDescription(savedVideo.Description) {
-				desc = savedVideo.Description
-				t.App.Logger.Infof("✓ 使用YouTube原始描述")
-			} else {
-				desc = ""
-				t.App.Logger.Info("✓ 无有效描述，仅使用原视频链接")
-			}
-		} else {
-			// 默认使用AI生成的描述 + 原视频简介
-			aiIntro := ""
-			originalDesc := ""
-
-			// 获取AI生成的精炼介绍（100字以内）
-			if generatedDesc != "" {
-				aiIntro = generatedDesc
-				t.App.Logger.Infof("✓ AI生成的精炼介绍: %s", aiIntro)
-			}
-
-			// 获取原视频简介
-			if isValidDescription(savedVideo.Description) {
-				originalDesc = savedVideo.Description
-				t.App.Logger.Infof("✓ 原视频简介长度: %d 字符", len([]rune(originalDesc)))
-			}
-
-			// 拼接描述：AI介绍 + 分隔线 + 原视频简介
-			if aiIntro != "" && originalDesc != "" {
-				desc = fmt.Sprintf("%s\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n📄 原视频简介：\n%s", aiIntro, originalDesc)
-				t.App.Logger.Info("✓ 使用AI介绍 + 原视频简介")
-			} else if aiIntro != "" {
-				desc = aiIntro
-				t.App.Logger.Info("✓ 仅使用AI介绍")
-			} else if originalDesc != "" {
-				desc = originalDesc
-				t.App.Logger.Info("✓ 仅使用原视频简介")
-			} else {
-				desc = ""
-				t.App.Logger.Info("✓ 无有效描述，仅使用原视频链接")
-			}
-		}
-
-		// 使用AI生成的标签
-		if savedVideo.GeneratedTags != "" {
-			tags = savedVideo.GeneratedTags
-			t.App.Logger.Infof("✓ 使用数据库中AI生成的标签: %s", tags)
-		}
-
-		// B站简介字数限制（2000字）
-		const maxDescLength = 2000
-
-		// 在描述末尾添加原视频链接
-		linkSuffix := ""
-		if savedVideo.URL != "" {
-			linkSuffix = fmt.Sprintf("\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n📺 原视频链接：%s\n🔄 本视频为转载内容，仅供学习交流使用", savedVideo.URL)
-		}
-
-		// 计算链接后缀的长度（字符数）
-		linkSuffixLength := len([]rune(linkSuffix))
-		t.App.Logger.Infof("🔗 原视频链接后缀长度: %d 字符", linkSuffixLength)
-
-		// 预先截断描述，确保有足够空间给链接
-		descRunes := []rune(desc)
-		originalDescLength := len(descRunes)
-		t.App.Logger.Infof("📄 原始描述长度: %d 字符", originalDescLength)
-
-		// 计算可用的描述长度（留20个字符的安全缓冲）
-		maxAllowedDescLength := maxDescLength - linkSuffixLength - 20
-		if maxAllowedDescLength < 0 {
-			maxAllowedDescLength = 0
-		}
-
-		// 如果描述超过可用长度，截断它
-		if len(descRunes) > maxAllowedDescLength {
-			if maxAllowedDescLength > 3 {
-				desc = string(descRunes[:maxAllowedDescLength]) + "..."
-				t.App.Logger.Warnf("⚠️ 描述过长，已截断至 %d 字符（原长度: %d）", maxAllowedDescLength, originalDescLength)
-			} else {
-				desc = ""
-				t.App.Logger.Warn("⚠️ 空间不足，已清空描述内容，仅保留原视频链接")
-			}
-		}
-
-		// 添加链接后缀
-		if linkSuffix != "" {
-			desc += linkSuffix
-			t.App.Logger.Infof("✓ 已添加原视频链接到描述")
-		}
-
-		// 最终检查长度
-		finalDescLength := len([]rune(desc))
-		t.App.Logger.Infof("📝 最终描述长度: %d/%d 字符", finalDescLength, maxDescLength)
-
-		// 最后的安全检查，如果还是超长，强制截断
-		if finalDescLength > maxDescLength {
-			desc = string([]rune(desc)[:maxDescLength])
-			t.App.Logger.Errorf("❌ 描述仍然超长！强制截断至 %d 字符", maxDescLength)
+	var meta *VideoMetadata
+	if data, readErr := os.ReadFile(filepath.Join(t.StateManager.CurrentDir, "meta.json")); readErr == nil {
+		var parsed VideoMetadata
+		if json.Unmarshal(data, &parsed) == nil {
+			meta = &parsed
 		}
 	}
+
+	biliConfig := t.App.Config.GetBilibiliConfig()
+	effective := ResolveEffectiveUploadConfig(t.StateManager.CurrentDir, biliConfig, savedVideo, meta)
 
 	// 封面上传已移至 Execute 方法处理，此处仅接收 coverURL
 	if coverURL != "" {
@@ -573,137 +410,53 @@ func (t *UploadToBilibili) buildStudioInfo(video *bilibili.Video, coverURL strin
 		t.App.Logger.Warn("⚠️ 有封面图片路径但未上传成功，视频可能使用默认截屏封面")
 	}
 
-	// 检查单视频投稿覆盖配置（upload_config.json）：优先于全局 [BilibiliConfig] 模板
-	override, _ := LoadVideoUploadConfigOverride(t.StateManager.CurrentDir)
-	if override != nil {
-		if override.Title != nil && strings.TrimSpace(*override.Title) != "" {
-			title = strings.TrimSpace(*override.Title)
-		}
-		if override.Description != nil {
-			desc = *override.Description
-		}
-		if override.Tags != nil {
-			tags = strings.TrimSpace(*override.Tags)
-		}
-	}
-
 	// 检查是否有中文字幕
 	zhSRTPath := filepath.Join(t.StateManager.CurrentDir, "zh.srt")
 	hasZhSubtitle := false
-	if _, err := os.Stat(zhSRTPath); err == nil {
+	if info, statErr := os.Stat(zhSRTPath); statErr == nil && !info.IsDir() && info.Size() > 0 {
 		hasZhSubtitle = true
 		t.App.Logger.Info("✓ 检测到中文字幕文件")
 	}
-	if override != nil && override.SkipSubtitleUpload != nil && *override.SkipSubtitleUpload {
+	if effective.SkipSubtitleUpload {
 		hasZhSubtitle = false
 	}
 
-	// 更新video对象的Title为翻译后的标题
-	video.Title = title
-	t.App.Logger.Infof("✓ 设置视频Title为: %s", title)
-
-	// 读取配置（单视频覆盖 > 全局 [BilibiliConfig] > DefaultBilibiliConfig）
-	defaults := types.DefaultBilibiliConfig()
-	biliConfig := t.App.Config.GetBilibiliConfig()
-
-	copyright := biliConfig.Copyright
-	if copyright != 1 && copyright != 2 {
-		copyright = defaults.Copyright
-	}
-	noReprint := biliConfig.NoReprint
-	source := strings.TrimSpace(biliConfig.Source)
-	tid := biliConfig.Tid
-	if tid <= 0 {
-		tid = defaults.Tid
-	}
-	dynamic := biliConfig.Dynamic
-	openElec := biliConfig.OpenElec
-	selectionReserve := biliConfig.SelectionReserve
-	upSelectionReply := biliConfig.UpSelectionReply
-	upCloseReply := biliConfig.UpCloseReply
-	upCloseReward := biliConfig.UpCloseReward
-
-	if override != nil {
-		if override.Copyright != nil && (*override.Copyright == 1 || *override.Copyright == 2) {
-			copyright = *override.Copyright
-		}
-		if override.NoReprint != nil && (*override.NoReprint == 0 || *override.NoReprint == 1) {
-			noReprint = *override.NoReprint
-		}
-		if override.Source != nil {
-			source = strings.TrimSpace(*override.Source)
-		}
-		if override.Tid != nil && *override.Tid > 0 {
-			tid = *override.Tid
-		}
-		if override.Dynamic != nil {
-			dynamic = *override.Dynamic
-		}
-		if override.OpenElec != nil && (*override.OpenElec == 0 || *override.OpenElec == 1) {
-			openElec = *override.OpenElec
-		}
-		if override.SelectionReserve != nil && *override.SelectionReserve >= 0 {
-			selectionReserve = *override.SelectionReserve
-		}
-		if override.UpSelectionReply != nil && (*override.UpSelectionReply == 0 || *override.UpSelectionReply == 1) {
-			upSelectionReply = *override.UpSelectionReply
-		}
-		if override.UpCloseReply != nil && (*override.UpCloseReply == 0 || *override.UpCloseReply == 1) {
-			upCloseReply = *override.UpCloseReply
-		}
-		if override.UpCloseReward != nil && (*override.UpCloseReward == 0 || *override.UpCloseReward == 1) {
-			upCloseReward = *override.UpCloseReward
-		}
-	}
-
-	// 如果是转载且没有提供来源，使用视频URL作为来源
-	if copyright == 2 && source == "" {
-		if savedVideo != nil && strings.TrimSpace(savedVideo.URL) != "" {
-			source = strings.TrimSpace(savedVideo.URL)
-		} else if strings.HasPrefix(t.StateManager.VideoID, "dy_") {
-			id := strings.TrimPrefix(t.StateManager.VideoID, "dy_")
-			if isAllDigits(id) {
-				source = "https://www.douyin.com/video/" + id
-			} else if id != "" {
-				source = "https://v.douyin.com/" + id + "/"
-			}
-		} else {
-			source = fmt.Sprintf("https://www.youtube.com/watch?v=%s", t.StateManager.VideoID)
-		}
-	}
+	// 更新 video 对象的 Title 为截断后的最终标题
+	video.Title = effective.Title
+	t.App.Logger.Infof("✓ 设置视频Title为: %s", effective.Title)
 
 	studio := &bilibili.Studio{
-		Copyright:     copyright,
-		Title:         t.truncateTitle(title, 80), // B站标题最长80字符
-		Desc:          desc,
-		Tag:           tags,
-		Tid:           tid,
-		Cover:         coverURL, // 使用上传的封面URL
-		Dynamic:       dynamic,
-		OpenSubtitle:  hasZhSubtitle, // 如果有中文字幕则开启
+		Copyright:     effective.Copyright,
+		Title:         effective.Title,
+		Desc:          effective.Description,
+		Tag:           effective.Tags,
+		Tid:           effective.Tid,
+		Cover:         coverURL,
+		Dynamic:       effective.Dynamic,
+		OpenSubtitle:  hasZhSubtitle,
 		Interactive:   0,
 		Dolby:         0,
 		LosslessMusic: 0,
-		NoReprint:     noReprint,
-		OpenElec:      openElec,
+		NoReprint:     effective.NoReprint,
+		OpenElec:      effective.OpenElec,
 		Videos: []bilibili.Video{
 			*video,
 		},
-		Source: source,
+		Source: effective.Source,
 	}
 
 	// 记录暂不支持的高级配置（需要SDK更新）
-	if selectionReserve > 0 {
-		t.App.Logger.Warnf("⚠️ 参与活动功能(selection_reserve=%d)暂不被SDK支持，已忽略", selectionReserve)
+	if effective.SelectionReserve > 0 {
+		t.App.Logger.Warnf("⚠️ 参与活动功能(selection_reserve=%d)暂不被SDK支持，已忽略", effective.SelectionReserve)
 	}
-	if upSelectionReply > 0 {
-		t.App.Logger.Warnf("⚠️ 推荐评论功能(up_selection_reply=%d)暂不被SDK支持，已忽略", upSelectionReply)
+	if effective.UpSelectionReply > 0 {
+		t.App.Logger.Warnf("⚠️ 推荐评论功能(up_selection_reply=%d)暂不被SDK支持，已忽略", effective.UpSelectionReply)
 	}
-	if upCloseReply > 0 {
-		t.App.Logger.Warnf("⚠️ 关闭评论功能(up_close_reply=%d)暂不被SDK支持，已忽略", upCloseReply)
+	if effective.UpCloseReply > 0 {
+		t.App.Logger.Warnf("⚠️ 关闭评论功能(up_close_reply=%d)暂不被SDK支持，已忽略", effective.UpCloseReply)
 	}
-	if upCloseReward > 0 {
-		t.App.Logger.Warnf("⚠️ 关闭打赏功能(up_close_reward=%d)暂不被SDK支持，已忽略", upCloseReward)
+	if effective.UpCloseReward > 0 {
+		t.App.Logger.Warnf("⚠️ 关闭打赏功能(up_close_reward=%d)暂不被SDK支持，已忽略", effective.UpCloseReward)
 	}
 
 	t.App.Logger.Infof("📋 投稿信息:")

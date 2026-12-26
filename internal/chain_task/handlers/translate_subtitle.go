@@ -95,6 +95,7 @@ func (t *TranslateSubtitle) Execute(context map[string]interface{}) bool {
 	if t.shouldSkipBecauseNoSubtitle(context) {
 		reason := "上游字幕步骤已跳过或未生成源字幕，跳过字幕翻译"
 		t.App.Logger.Infof("⏭️  %s (VideoID=%s)", reason, t.StateManager.VideoID)
+		markSubtitleUploadSkippedForVideo(t.StateManager.CurrentDir, t.StateManager.VideoID, t.DB, reason)
 		context["step_skipped"] = true
 		context["skip_reason"] = reason
 		return true
@@ -237,24 +238,19 @@ func (t *TranslateSubtitle) shouldSkipBecauseNoSubtitle(taskCtx map[string]inter
 		return true
 	}
 	if t.DB != nil && strings.TrimSpace(t.StateManager.VideoID) != "" {
+		// 仅检查当前活跃字幕分支是否被跳过，避免未选中的分支恒为 skipped 造成误判
+		activeStep := "生成字幕"
+		if t.App != nil && t.App.Config != nil && t.App.Config.GetWhisperConfig().Enabled {
+			activeStep = "B站必剪转录"
+		}
 		var count int64
 		if err := t.DB.Table("tb_task_steps").
-			Where("video_id = ? AND step_name IN ? AND status = ?",
+			Where("video_id = ? AND step_name = ? AND status = ?",
 				t.StateManager.VideoID,
-				[]string{"B站必剪转录", "生成字幕"},
+				activeStep,
 				"skipped",
 			).Count(&count).Error; err == nil && count > 0 {
-			// 确保另一条分支也不是 completed
-			var completedCount int64
-			_ = t.DB.Table("tb_task_steps").
-				Where("video_id = ? AND step_name IN ? AND status = ?",
-					t.StateManager.VideoID,
-					[]string{"B站必剪转录", "生成字幕"},
-					"completed",
-				).Count(&completedCount)
-			if completedCount == 0 {
-				return true
-			}
+			return true
 		}
 	}
 	return false

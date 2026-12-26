@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
+	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
@@ -88,11 +88,8 @@ func loadOrCreateAccountEncryptionKey(path string) ([]byte, error) {
 	if _, err := io.ReadFull(rand.Reader, key); err != nil {
 		return nil, fmt.Errorf("generate account encryption key: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return nil, err
-	}
 	encoded := base64.StdEncoding.EncodeToString(key) + "\n"
-	if err := os.WriteFile(path, []byte(encoded), 0600); err != nil {
+	if err := utils.WriteSecretFileAtomic(path, []byte(encoded)); err != nil {
 		return nil, err
 	}
 	return key, nil
@@ -276,9 +273,13 @@ func (s *BilibiliAccountService) GetPrimaryBinding(userID string, platform model
 func (s *BilibiliAccountService) SetPrimaryBinding(userID string, platform model.Platform, platformUID string) error {
 	// 开启事务
 	tx := s.DB.Begin()
+	if tx.Error != nil {
+		return fmt.Errorf("开启事务失败: %w", tx.Error)
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			tx.Rollback()
+			panic(r)
 		}
 	}()
 
@@ -291,11 +292,16 @@ func (s *BilibiliAccountService) SetPrimaryBinding(userID string, platform model
 	}
 
 	// 设置指定绑定为主绑定
-	if err := tx.Model(&model.AccountBinding{}).
+	res := tx.Model(&model.AccountBinding{}).
 		Where("user_id = ? AND platform = ? AND platform_uid = ?", userID, platform, platformUID).
-		Update("is_primary", true).Error; err != nil {
+		Update("is_primary", true)
+	if res.Error != nil {
 		tx.Rollback()
-		return fmt.Errorf("设置主绑定失败: %w", err)
+		return fmt.Errorf("设置主绑定失败: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		tx.Rollback()
+		return fmt.Errorf("未找到目标账号绑定: %s", platformUID)
 	}
 
 	return tx.Commit().Error

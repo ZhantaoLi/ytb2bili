@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -343,61 +344,14 @@ func (h *ConfigHandler) updateYouTubeCookies(c *gin.Context) {
 	}
 
 	targetDir := h.configDir()
-	if err := os.MkdirAll(targetDir, 0755); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": "创建配置目录失败: " + err.Error(),
-		})
-		return
-	}
 	targetPath := filepath.Join(targetDir, "cookies.txt")
-
-	tmpFile, err := os.CreateTemp(targetDir, "cookies-*.tmp")
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": "创建临时文件失败: " + err.Error(),
-		})
-		return
-	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmpFile.WriteString(normalized); err != nil {
-		_ = tmpFile.Close()
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": "写入 cookies 失败: " + err.Error(),
-		})
-		return
-	}
-	if err := tmpFile.Close(); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": "关闭临时文件失败: " + err.Error(),
-		})
-		return
-	}
-	if err := os.Chmod(tmpPath, 0600); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code":    500,
-			"message": "设置文件权限失败: " + err.Error(),
-		})
-		return
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
+	if err := utils.WriteSecretFileAtomic(targetPath, []byte(normalized)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
 			"message": "保存 cookies.txt 失败: " + err.Error(),
 		})
 		return
 	}
-	cleanupTmp = false
 
 	resp := h.buildYouTubeCookiesStatus()
 
@@ -490,7 +444,26 @@ func validateProxyURL(raw string) error {
 	if parsed.Host == "" {
 		return fmt.Errorf("代理地址缺少主机和端口")
 	}
+	if ip := net.ParseIP(parsed.Hostname()); ip != nil && utils.IsLinkLocalOrMetadataIP(ip) {
+		return fmt.Errorf("禁止将链路本地或云元数据地址作为代理主机")
+	}
 	return nil
+}
+
+func isAllowedWhisperBinaryName(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	if strings.ContainsAny(trimmed, `/\:`) || strings.Contains(trimmed, "..") {
+		return false
+	}
+	switch strings.ToLower(trimmed) {
+	case "whisper-cli", "whisper-cli.exe", "whisper", "whisper.exe", "main", "main.exe":
+		return true
+	default:
+		return false
+	}
 }
 
 func (h *ConfigHandler) testProxyConfig(c *gin.Context) {
@@ -529,11 +502,13 @@ func (h *ConfigHandler) testProxyConfig(c *gin.Context) {
 	}
 
 	proxyURL, _ := url.Parse(proxyHost)
+	transport := &http.Transport{
+		Proxy: http.ProxyURL(proxyURL),
+	}
+	defer transport.CloseIdleConnections()
 	client := &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			Proxy: http.ProxyURL(proxyURL),
-		},
+		Timeout:   10 * time.Second,
+		Transport: transport,
 	}
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
@@ -551,6 +526,7 @@ func (h *ConfigHandler) testProxyConfig(c *gin.Context) {
 	start := time.Now()
 	resp, err := client.Do(httpReq)
 	latencyMs := time.Since(start).Milliseconds()
+	safeProxyHost := utils.RedactSensitiveLogText(proxyHost)
 
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
@@ -558,9 +534,9 @@ func (h *ConfigHandler) testProxyConfig(c *gin.Context) {
 			"message": "测试完成",
 			"data": ProxyTestResponse{
 				Reachable: false,
-				ProxyHost: proxyHost,
+				ProxyHost: safeProxyHost,
 				LatencyMs: latencyMs,
-				Error:     err.Error(),
+				Error:     utils.RedactSensitiveLogText(err.Error()),
 			},
 		})
 		return
@@ -572,7 +548,7 @@ func (h *ConfigHandler) testProxyConfig(c *gin.Context) {
 		"message": "测试完成",
 		"data": ProxyTestResponse{
 			Reachable:  resp.StatusCode >= 200 && resp.StatusCode < 400,
-			ProxyHost:  proxyHost,
+			ProxyHost:  safeProxyHost,
 			StatusCode: resp.StatusCode,
 			LatencyMs:  latencyMs,
 		},
@@ -978,7 +954,16 @@ func (h *ConfigHandler) updateWhisperConfig(c *gin.Context) {
 		cfg.Model = strings.TrimSpace(*req.Model)
 	}
 	if req.BinaryPath != nil {
-		cfg.BinaryPath = strings.TrimSpace(*req.BinaryPath)
+		bin := strings.TrimSpace(*req.BinaryPath)
+		if !isAllowedWhisperBinaryName(bin) {
+			h.App.Config.Unlock()
+			c.JSON(http.StatusBadRequest, gin.H{
+				"code":    400,
+				"message": "出于安全限制，不能通过 API 设置自定义可执行文件路径（仅支持留空或 whisper-cli/whisper），如需自定义路径请直接编辑 config.toml",
+			})
+			return
+		}
+		cfg.BinaryPath = bin
 	}
 	if req.Language != nil {
 		cfg.Language = strings.TrimSpace(*req.Language)
@@ -1195,18 +1180,25 @@ func (h *ConfigHandler) updateBilibiliConfig(c *gin.Context) {
 	})
 }
 
-func (h *ConfigHandler) listVideosForStorage() []model.SavedVideo {
+func (h *ConfigHandler) listVideosForStorage() ([]model.SavedVideo, error) {
 	if h == nil || h.App == nil || h.App.DB == nil {
-		return nil
+		return nil, fmt.Errorf("数据库未初始化")
 	}
 	var videos []model.SavedVideo
-	_ = h.App.DB.Find(&videos).Error
-	return videos
+	if err := h.App.DB.Find(&videos).Error; err != nil {
+		return nil, err
+	}
+	return videos, nil
 }
 
 func (h *ConfigHandler) getStorageConfigAndUsage(c *gin.Context) {
 	cfg := h.App.Config.GetStorageConfig()
-	usage, err := services.ScanStorageUsage(h.App.Config.FileUpDir, h.listVideosForStorage())
+	videos, err := h.listVideosForStorage()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "查询视频记录失败: " + err.Error()})
+		return
+	}
+	usage, err := services.ScanStorageUsage(h.App.Config.FileUpDir, videos)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "扫描存储占用失败: " + err.Error()})
 		return
@@ -1287,7 +1279,12 @@ func (h *ConfigHandler) cleanupStorage(c *gin.Context) {
 		return
 	}
 
-	usageBefore, err := services.ScanStorageUsage(h.App.Config.FileUpDir, h.listVideosForStorage())
+	videosBefore, err := h.listVideosForStorage()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "查询视频记录失败，为避免误删已中止清理: " + err.Error()})
+		return
+	}
+	usageBefore, err := services.ScanStorageUsage(h.App.Config.FileUpDir, videosBefore)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "扫描存储目录失败: " + err.Error()})
 		return
@@ -1332,7 +1329,10 @@ func (h *ConfigHandler) cleanupStorage(c *gin.Context) {
 		}
 	}
 
-	usageAfter, _ := services.ScanStorageUsage(h.App.Config.FileUpDir, h.listVideosForStorage())
+	var usageAfter *services.StorageUsageReport
+	if videosAfter, listErr := h.listVideosForStorage(); listErr == nil {
+		usageAfter, _ = services.ScanStorageUsage(h.App.Config.FileUpDir, videosAfter)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
 		"message": fmt.Sprintf("清理完成：删除 %d 个文件，释放 %.2f MB", totalRemoved, float64(totalFreed)/(1024*1024)),

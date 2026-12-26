@@ -1,17 +1,10 @@
 package utils
 
-// * +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-// * Copyright 2023 The Geek-AI Authors. All rights reserved.
-// * Use of this source code is governed by a Apache-2.0 license
-// * that can be found in the LICENSE file.
-// * @Author yangjian102621@163.com
-// * +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/md5"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -20,77 +13,51 @@ import (
 	"io"
 )
 
-// AesEncrypt 加密
+// AesEncrypt 使用随机 nonce 的 AES-256-GCM 进行认证加密（密钥经 SHA-256 派生为 32 字节）。
 func AesEncrypt(keyStr string, data []byte) (string, error) {
-	//创建加密实例
-	key := []byte(keyStr)
-	block, err := aes.NewCipher(key)
+	if keyStr == "" {
+		return "", errors.New("encryption key must not be empty")
+	}
+	key := sha256.Sum256([]byte(keyStr))
+	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return "", err
 	}
-
-	blockSize := block.BlockSize()
-	encryptBytes := pkcs7Padding(data, blockSize)
-	result := make([]byte, len(encryptBytes))
-	//使用cbc加密模式
-	blockMode := cipher.NewCBCEncrypter(block, key[:blockSize])
-	//执行加密
-	blockMode.CryptBlocks(result, encryptBytes)
-	return base64.StdEncoding.EncodeToString(result), nil
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return "", err
+	}
+	ciphertext := gcm.Seal(nonce, nonce, data, nil)
+	return base64.StdEncoding.EncodeToString(ciphertext), nil
 }
 
-// AesDecrypt 解密
+// AesDecrypt 使用 AES-256-GCM 解密由 AesEncrypt 生成的密文。
 func AesDecrypt(keyStr string, dataStr string) ([]byte, error) {
-	//创建实例
-	key := []byte(keyStr)
-	block, err := aes.NewCipher(key)
+	if keyStr == "" {
+		return nil, errors.New("encryption key must not be empty")
+	}
+	raw, err := base64.StdEncoding.DecodeString(dataStr)
 	if err != nil {
 		return nil, err
 	}
-
-	data, err := base64.StdEncoding.DecodeString(dataStr)
+	key := sha256.Sum256([]byte(keyStr))
+	block, err := aes.NewCipher(key[:])
 	if err != nil {
 		return nil, err
 	}
-
-	blockSize := block.BlockSize()
-	if len(data) == 0 || len(data)%blockSize != 0 {
-		return nil, errors.New("invalid ciphertext block length")
-	}
-
-	blockMode := cipher.NewCBCDecrypter(block, key[:blockSize])
-	result := make([]byte, len(data))
-	//执行解密
-	blockMode.CryptBlocks(result, data)
-	//去除填充
-	result, err = pkcs7UnPadding(result, blockSize)
+	gcm, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, err
 	}
-	return result, nil
-}
-
-func pkcs7Padding(data []byte, blockSize int) []byte {
-	padding := blockSize - len(data)%blockSize
-	padText := bytes.Repeat([]byte{byte(padding)}, padding)
-	return append(data, padText...)
-}
-
-func pkcs7UnPadding(data []byte, blockSize int) ([]byte, error) {
-	length := len(data)
-	if length == 0 {
-		return nil, errors.New("empty encrypt data")
+	nonceSize := gcm.NonceSize()
+	if len(raw) < nonceSize {
+		return nil, errors.New("invalid ciphertext length")
 	}
-	unPadding := int(data[length-1])
-	if unPadding <= 0 || unPadding > length || unPadding > blockSize {
-		return nil, errors.New("invalid pkcs7 padding")
-	}
-	for _, b := range data[length-unPadding:] {
-		if int(b) != unPadding {
-			return nil, errors.New("invalid pkcs7 padding")
-		}
-	}
-	return data[:(length - unPadding)], nil
+	return gcm.Open(nil, raw[:nonceSize], raw[nonceSize:], nil)
 }
 
 func Sha256(data string) string {
@@ -99,9 +66,7 @@ func Sha256(data string) string {
 	if err != nil {
 		return ""
 	}
-
-	hashValue := hash.Sum(nil)
-	return fmt.Sprintf("%x", hashValue)
+	return fmt.Sprintf("%x", hash.Sum(nil))
 }
 
 func Md5(data string) string {

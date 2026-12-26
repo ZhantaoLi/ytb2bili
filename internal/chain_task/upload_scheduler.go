@@ -426,6 +426,9 @@ func (s *UploadScheduler) executeUploadTask(videoID, taskName string) error {
 
 // ExecuteManualUpload 手动执行上传任务（用于 Web 界面手动触发）
 func (s *UploadScheduler) ExecuteManualUpload(videoID, taskType string) error {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+
 	s.logger.Infof("🎯 手动执行上传任务: VideoID=%s, TaskType=%s", videoID, taskType)
 
 	var taskName string

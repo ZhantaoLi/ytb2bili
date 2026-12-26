@@ -2,6 +2,7 @@ package handler
 
 import (
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -393,10 +394,12 @@ func (h *AccountsHandler) saveBilibiliBinding(userID string, loginData *bilibili
 
 		// 检查是否是第一个B站账号，如果是则设为主账号
 		var count int64
-		h.db.Model(&model.AccountBinding{}).
+		if err := h.db.Model(&model.AccountBinding{}).
 			Where("user_id = ? AND platform = ? AND status = ?",
 				userID, model.PlatformBilibili, model.BindingStatusBound).
-			Count(&count)
+			Count(&count).Error; err != nil {
+			return fmt.Errorf("查询已绑定账号数量失败: %w", err)
+		}
 
 		// 仅在绑定主账号（首个 B 站账号）时同步覆盖默认本地存储，避免非主账号覆盖主账号凭证
 		binding.IsPrimary = (count == 0)
@@ -433,7 +436,9 @@ func (h *AccountsHandler) saveBilibiliBinding(userID string, loginData *bilibili
 	}
 
 	// 更新平台数据
-	existingBinding.SetBiliData(platformData)
+	if err := existingBinding.SetBiliData(platformData); err != nil {
+		return fmt.Errorf("更新B站平台数据失败: %w", err)
+	}
 	if existingBinding.PlatformData != nil {
 		updates["platform_data"] = *existingBinding.PlatformData
 	}
@@ -535,14 +540,15 @@ func (h *AccountsHandler) GetBindingList(c *gin.Context) {
 // @Failure 500 {object} Response "服务器错误"
 // @Router /api/v1/accounts/{id} [delete]
 func (h *AccountsHandler) UnbindAccount(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		BadRequest(c, "缺少绑定ID")
+	idStr := strings.TrimSpace(c.Param("id"))
+	parsedID, err := strconv.ParseUint(idStr, 10, 64)
+	if err != nil || parsedID == 0 {
+		BadRequest(c, "无效的绑定ID")
 		return
 	}
 
 	var binding model.AccountBinding
-	if err := h.db.First(&binding, id).Error; err != nil {
+	if err := h.db.First(&binding, uint(parsedID)).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
 			NotFound(c, "绑定记录不存在")
 		} else {
@@ -550,6 +556,14 @@ func (h *AccountsHandler) UnbindAccount(c *gin.Context) {
 			InternalServerError(c, "数据库查询失败")
 		}
 		return
+	}
+
+	if uidVal, exists := c.Get("admin_user_id"); exists {
+		if reqUserID, ok := uidVal.(string); ok && strings.TrimSpace(reqUserID) != "" &&
+			binding.UserID != "" && binding.UserID != reqUserID {
+			c.JSON(http.StatusForbidden, gin.H{"code": 403, "message": "无权操作其他用户的账号绑定"})
+			return
+		}
 	}
 
 	// 更新状态为已解绑（软删除）
@@ -564,7 +578,7 @@ func (h *AccountsHandler) UnbindAccount(c *gin.Context) {
 		h.syncDefaultBilibiliStoreForUser(binding.UserID)
 	}
 
-	h.logger.Infof("成功解绑账号: id=%s, platform=%s", id, binding.Platform)
+	h.logger.Infof("成功解绑账号: id=%d, platform=%s", parsedID, binding.Platform)
 	Success(c, nil)
 }
 

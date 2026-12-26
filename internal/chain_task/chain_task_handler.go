@@ -155,7 +155,7 @@ func (h *ChainTaskHandler) SetUp() {
 	h.App.Logger.Info("✓ Cron scheduler started, checking for tasks every 5 seconds")
 }
 
-// resetRunningTasksOnStartup 应用启动时重置所有"运行中"的任务步骤
+// resetRunningTasksOnStartup 应用启动时重置所有"运行中"的任务步骤并收敛历史状态
 func (h *ChainTaskHandler) resetRunningTasksOnStartup() {
 	h.App.Logger.Info("🔄 正在重置应用重启前的运行中任务...")
 
@@ -163,10 +163,69 @@ func (h *ChainTaskHandler) resetRunningTasksOnStartup() {
 	err := h.TaskStepService.ResetAllRunningTasks()
 	if err != nil {
 		h.App.Logger.Errorf("❌ 重置运行中任务失败: %v", err)
+	} else {
+		h.App.Logger.Info("✅ 已重置所有运行中的任务步骤，它们将在下次调度时重新执行")
+	}
+
+	h.convergeLegacyStatusesOnStartup()
+}
+
+// convergeLegacyStatusesOnStartup 收敛历史遗留状态：
+// 1. 将已废弃的 250 状态迁移为 200（准备就绪）；
+// 2. 将已上传视频（300/399）且已跳过字幕（upload_config.json skip_subtitle_upload=true 或第9步 skipped）的任务收敛为 400。
+func (h *ChainTaskHandler) convergeLegacyStatusesOnStartup() {
+	if h == nil || h.Db == nil || h.SavedVideoService == nil {
 		return
 	}
 
-	h.App.Logger.Info("✅ 已重置所有运行中的任务步骤，它们将在下次调度时重新执行")
+	if res := h.Db.Model(&model.SavedVideo{}).Where("status = ?", "250").Update("status", "200"); res.Error == nil && res.RowsAffected > 0 {
+		h.App.Logger.Infof("🔄 已将 %d 条历史 250 状态视频迁移为 200（准备就绪）", res.RowsAffected)
+	}
+
+	var uploadedVideos []model.SavedVideo
+	if err := h.Db.Where("status IN ?", []string{"300", "399"}).Find(&uploadedVideos).Error; err != nil {
+		h.App.Logger.Warnf("⚠️ 查询历史 300/399 视频失败: %v", err)
+		return
+	}
+
+	baseDir := ""
+	if h.App != nil && h.App.Config != nil && strings.TrimSpace(h.App.Config.FileUpDir) != "" {
+		if abs, err := filepath.Abs(h.App.Config.FileUpDir); err == nil {
+			baseDir = abs
+		} else {
+			baseDir = h.App.Config.FileUpDir
+		}
+	}
+
+	converged := 0
+	for _, v := range uploadedVideos {
+		skipSub := false
+		if h.TaskStepService != nil {
+			if subStep, err := h.TaskStepService.GetTaskStepByName(v.VideoID, "上传字幕到Bilibili"); err == nil && subStep != nil && subStep.Status == model.TaskStepStatusSkipped {
+				skipSub = true
+			}
+		}
+		if !skipSub && baseDir != "" {
+			vDir := filepath.Join(baseDir, v.CreatedAt.Format("2006-01-02"), v.VideoID)
+			if override, err := handlers.LoadVideoUploadConfigOverride(vDir); err == nil && override != nil && override.SkipSubtitleUpload != nil && *override.SkipSubtitleUpload {
+				skipSub = true
+			}
+		}
+		if !skipSub {
+			continue
+		}
+		if h.TaskStepService != nil {
+			_ = h.TaskStepService.SkipTaskStepIfPending(v.VideoID, "上传字幕到Bilibili", "该视频已设置为跳过字幕上传")
+		}
+		if err := h.SavedVideoService.UpdateStatus(v.ID, "400"); err != nil {
+			h.App.Logger.Warnf("⚠️ 收敛视频 %s (status=%s -> 400) 失败: %v", v.VideoID, v.Status, err)
+			continue
+		}
+		converged++
+	}
+	if converged > 0 {
+		h.App.Logger.Infof("✅ 已自动收敛 %d 条已跳过字幕的历史 300/399 视频为 400（全部完成）", converged)
+	}
 }
 
 // getPendingTasks 获取状态为 '001' 的待处理任务（从 SavedVideo 表查询）
@@ -378,10 +437,15 @@ func (h *ChainTaskHandler) RunSingleTaskStep(videoID, stepName string) error {
 		return err
 	}
 
-	// 若单步执行的是上传步骤，先原子抢占视频状态（201/301），防止与 UploadScheduler 并发双传
+	// 若单步执行的是上传步骤，先校验允许的前置状态并原子抢占视频状态（201/301），防止重复投稿或污损状态
 	isVideoUploadStep := stepName == "上传到Bilibili"
 	isSubtitleUploadStep := stepName == "上传字幕到Bilibili"
 	if isVideoUploadStep {
+		if savedVideo.Status != "200" && savedVideo.Status != "299" {
+			err := fmt.Errorf("视频 %s 当前状态为 %s，仅 200/299 允许执行视频上传", videoID, savedVideo.Status)
+			_ = h.TaskStepService.UpdateTaskStepStatus(videoID, stepName, "failed", err.Error())
+			return err
+		}
 		claimed, claimErr := h.SavedVideoService.UpdateStatusIfCurrent(savedVideo.ID, savedVideo.Status, "201")
 		if claimErr != nil {
 			return fmt.Errorf("抢占视频上传状态失败: %w", claimErr)
@@ -390,6 +454,11 @@ func (h *ChainTaskHandler) RunSingleTaskStep(videoID, stepName string) error {
 			return fmt.Errorf("视频 %s 状态已变更（当前 %s），跳过重复上传", videoID, savedVideo.Status)
 		}
 	} else if isSubtitleUploadStep {
+		if (savedVideo.Status != "300" && savedVideo.Status != "399") || strings.TrimSpace(savedVideo.BiliBVID) == "" {
+			err := fmt.Errorf("视频 %s 当前状态为 %s (bvid=%q)，仅已上传视频(300/399)允许执行字幕上传", videoID, savedVideo.Status, savedVideo.BiliBVID)
+			_ = h.TaskStepService.UpdateTaskStepStatus(videoID, stepName, "failed", err.Error())
+			return err
+		}
 		claimed, claimErr := h.SavedVideoService.UpdateStatusIfCurrent(savedVideo.ID, savedVideo.Status, "301")
 		if claimErr != nil {
 			return fmt.Errorf("抢占字幕上传状态失败: %w", claimErr)
@@ -397,6 +466,10 @@ func (h *ChainTaskHandler) RunSingleTaskStep(videoID, stepName string) error {
 		if !claimed {
 			return fmt.Errorf("视频 %s 状态已变更（当前 %s），跳过重复上传字幕", videoID, savedVideo.Status)
 		}
+	} else if isUploadedOrUploadingStatus(savedVideo.Status) {
+		err := fmt.Errorf("视频 %s 已进入上传/完成状态（%s），拒绝执行准备步骤 %s", videoID, savedVideo.Status, stepName)
+		_ = h.TaskStepService.UpdateTaskStepStatus(videoID, stepName, "failed", err.Error())
+		return err
 	}
 
 	// 重置步骤状态
@@ -489,7 +562,7 @@ func (h *ChainTaskHandler) RunSingleTaskStep(videoID, stepName string) error {
 			_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "299")
 		} else if isSubtitleUploadStep {
 			_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "399")
-		} else if !isUploadedOrUploadingStatus(savedVideo.Status) && savedVideo.Status != "200" {
+		} else if !isUploadedOrUploadingStatus(savedVideo.Status) {
 			_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "999")
 		}
 		h.App.Logger.Errorf("任务步骤 %s 执行失败: %s", stepName, errorMsg)
@@ -630,13 +703,8 @@ func (w *TaskStepWrapper) Execute(context map[string]interface{}) (success bool)
 			w.logger.Errorf("更新任务步骤状态失败: %v", err)
 		}
 
-		// 保存执行结果
-		result := map[string]interface{}{}
-		for k, v := range context {
-			if k != "error" { // 排除错误信息
-				result[k] = v
-			}
-		}
+		// 仅持久化精简步骤结果摘要，避免将整份共享 context 重复落库导致 result_data 膨胀
+		result := compactStepResultData(context)
 		if err := w.taskStepService.UpdateTaskStepResult(w.videoID, stepName, result); err != nil {
 			w.logger.Errorf("更新任务步骤结果失败: %v", err)
 		}
@@ -655,6 +723,27 @@ func (w *TaskStepWrapper) Execute(context map[string]interface{}) (success bool)
 	}
 
 	return success
+}
+
+func compactStepResultData(context map[string]interface{}) map[string]interface{} {
+	result := make(map[string]interface{})
+	for _, k := range []string{
+		"step_skipped",
+		"skip_reason",
+		"bili_bvid",
+		"bili_aid",
+		"subtitle_path",
+		"subtitle_source",
+		"subtitle_upload_count",
+		"downloaded_file",
+		"cover_image_path",
+		"video_title",
+	} {
+		if v, ok := context[k]; ok && v != nil {
+			result[k] = v
+		}
+	}
+	return result
 }
 
 // updateSavedVideoStatus 更新 SavedVideo 的状态

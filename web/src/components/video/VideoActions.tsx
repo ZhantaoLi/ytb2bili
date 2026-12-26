@@ -115,8 +115,9 @@ export default function VideoActions({ videoId, status, onSuccess }: VideoAction
   };
 
   // 根据状态决定显示哪些操作按钮
-  const canUploadVideo = ['200', '250', '299'].includes(status);
+  const canUploadVideo = ['200', '299'].includes(status);
   const canUploadSubtitle = ['300', '399'].includes(status);
+  const isRunning = ['002', '201', '301'].includes(status);
 
   return (
     <div className="space-y-4">
@@ -208,7 +209,8 @@ export default function VideoActions({ videoId, status, onSuccess }: VideoAction
 
         <button
           onClick={handleDeleteVideo}
-          disabled={uploading}
+          disabled={uploading || isRunning}
+          title={isRunning ? '任务正在执行中，暂不可删除' : '删除视频及本地文件'}
           className="w-full flex items-center justify-center space-x-2 px-4 py-2 bg-rose-600 text-white rounded-lg hover:bg-rose-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
           {uploading ? (

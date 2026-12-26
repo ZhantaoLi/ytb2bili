@@ -56,7 +56,7 @@ func isTempArtifactFile(name string) bool {
 	case ".mp3", ".wav", ".part", ".ytdl", ".tmp":
 		return true
 	}
-	if lower == "translate_checkpoint.json" || lower == "zh_optimized.srt" {
+	if lower == "translate_checkpoint.json" || lower == "zh.translate.checkpoint.json" || lower == "zh_optimized.srt" {
 		return true
 	}
 	if strings.HasPrefix(lower, "youtube_captions") && strings.HasSuffix(lower, ".srt") {
@@ -90,7 +90,7 @@ func CleanTempArtifacts(videoDir string) (removedFiles int, freedBytes int64, er
 	for _, entry := range entries {
 		fullPath := filepath.Join(videoDir, entry.Name())
 		if entry.IsDir() {
-			if entry.Name() == "bcut_segments" {
+			if entry.Name() == "bcut_segments" || entry.Name() == "asr_segments" {
 				dirBytes, dirCount := dirSizeAndCount(fullPath)
 				if rmErr := os.RemoveAll(fullPath); rmErr != nil {
 					if err == nil {
@@ -245,7 +245,7 @@ func ScanStorageUsage(fileUpDir string, videos []model.SavedVideo) (*StorageUsag
 
 func isUploadedVideoCleanableStatus(status string) bool {
 	switch status {
-	case "300", "399", "400", "":
+	case "300", "399", "400":
 		return true
 	default:
 		return false
@@ -257,7 +257,8 @@ func scanSingleVideoDir(videoDir, videoID string, videoMap map[string]model.Save
 		VideoID: videoID,
 		Dir:     videoDir,
 	}
-	if v, ok := videoMap[videoID]; ok {
+	v, found := videoMap[videoID]
+	if found {
 		item.Title = v.Title
 		item.Status = v.Status
 	}
@@ -271,7 +272,7 @@ func scanSingleVideoDir(videoDir, videoID string, videoMap map[string]model.Save
 		if entry.IsDir() {
 			sz, _ := dirSizeAndCount(fullPath)
 			item.TotalBytes += sz
-			if entry.Name() == "bcut_segments" {
+			if entry.Name() == "bcut_segments" || entry.Name() == "asr_segments" {
 				item.TempBytes += sz
 			} else {
 				item.OtherBytes += sz
@@ -294,6 +295,11 @@ func scanSingleVideoDir(videoDir, videoID string, videoMap map[string]model.Save
 		}
 	}
 
+	if !found {
+		item.CanCleanTemp = false
+		item.CanCleanVideo = false
+		return item
+	}
 	active := isActiveCleanupStatus(item.Status)
 	item.CanCleanTemp = !active && item.TempBytes > 0
 	item.CanCleanVideo = !active && isUploadedVideoCleanableStatus(item.Status) && item.VideoBytes > 0

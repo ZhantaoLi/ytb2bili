@@ -103,24 +103,31 @@ export default function UploadConfigModal({
       setFeedback({ type: 'error', text: '请选择有效的 B 站分区 (tid > 0)' });
       return false;
     }
+    if (Array.from(form.title).length > 80) {
+      setFeedback({ type: 'error', text: '标题长度不能超过 80 个字符' });
+      return false;
+    }
+    if (Array.from(form.description).length > 2000) {
+      setFeedback({ type: 'error', text: '简介长度不能超过 2000 个字符' });
+      return false;
+    }
+    const payload: Record<string, unknown> = {
+      title: form.title,
+      description: form.description,
+      copyright: form.copyright,
+      source: form.copyright === 1 ? '' : form.source,
+      tid: form.tid,
+      dynamic: form.dynamic,
+      no_reprint: form.no_reprint,
+      open_elec: form.open_elec,
+      skip_subtitle_upload: form.skip_subtitle_upload,
+    };
+    if (form.tags.trim() !== '') {
+      payload.tags = form.tags.trim();
+    }
     const res = await apiFetch(`/videos/${encodeURIComponent(videoId)}/upload-config`, {
       method: 'PUT',
-      body: JSON.stringify({
-        title: form.title,
-        description: form.description,
-        tags: form.tags,
-        copyright: form.copyright,
-        source: form.source,
-        tid: form.tid,
-        dynamic: form.dynamic,
-        no_reprint: form.no_reprint,
-        open_elec: form.open_elec,
-        selection_reserve: form.selection_reserve,
-        up_selection_reply: form.up_selection_reply,
-        up_close_reply: form.up_close_reply,
-        up_close_reward: form.up_close_reward,
-        skip_subtitle_upload: form.skip_subtitle_upload,
-      }),
+      body: JSON.stringify(payload),
     });
     const json = await res.json();
     if (json.code === 200 || json.code === 0) {
@@ -197,7 +204,7 @@ export default function UploadConfigModal({
 
   if (!open || !mounted) return null;
 
-  const canUploadNow = !videoStatus || ['200', '250', '299'].includes(videoStatus);
+  const canUploadNow = !videoStatus || ['200', '299'].includes(videoStatus);
   const titleLen = [...form.title].length;
   const descLen = [...form.description].length;
 
@@ -321,7 +328,14 @@ export default function UploadConfigModal({
                   </label>
                   <select
                     value={form.copyright}
-                    onChange={(e) => setForm((prev) => ({ ...prev, copyright: Number(e.target.value) }))}
+                    onChange={(e) => {
+                      const nextCopyright = Number(e.target.value);
+                      setForm((prev) => ({
+                        ...prev,
+                        copyright: nextCopyright,
+                        source: nextCopyright === 1 ? '' : prev.source,
+                      }));
+                    }}
                     className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 text-sm text-zinc-900 dark:text-zinc-100"
                   >
                     <option value={2}>转载 (2)</option>
@@ -360,28 +374,35 @@ export default function UploadConfigModal({
               {/* 开关项 */}
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
                 {[
-                  { key: 'no_reprint', label: '禁止转载' },
-                  { key: 'open_elec', label: '开启充电面板' },
-                  { key: 'up_selection_reply', label: '展示推荐评论' },
-                  { key: 'up_close_reply', label: '关闭评论' },
-                  { key: 'up_close_reward', label: '关闭打赏' },
+                  { key: 'no_reprint', label: '禁止转载', unsupported: false },
+                  { key: 'open_elec', label: '开启充电面板', unsupported: false },
+                  { key: 'up_selection_reply', label: '展示推荐评论', unsupported: true },
+                  { key: 'up_close_reply', label: '关闭评论', unsupported: true },
+                  { key: 'up_close_reward', label: '关闭打赏', unsupported: true },
                 ].map((item) => {
                   const k = item.key as keyof EffectiveUploadConfig;
                   const checked = Number(form[k]) === 1;
                   return (
                     <label
                       key={item.key}
-                      className="flex items-center gap-2 rounded-lg border border-zinc-200 dark:border-zinc-800 px-3 py-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                      title={item.unsupported ? '当前 B 站投稿 SDK 暂不支持此开关' : undefined}
+                      className={`flex items-center gap-2 rounded-lg border border-zinc-200 dark:border-zinc-800 px-3 py-2 text-xs text-zinc-700 dark:text-zinc-300 ${
+                        item.unsupported ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+                      }`}
                     >
                       <input
                         type="checkbox"
                         checked={checked}
+                        disabled={item.unsupported}
                         onChange={(e) =>
                           setForm((prev) => ({ ...prev, [k]: e.target.checked ? 1 : 0 }))
                         }
-                        className="rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500"
+                        className="rounded border-zinc-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
                       />
-                      <span>{item.label}</span>
+                      <span>
+                        {item.label}
+                        {item.unsupported && <span className="ml-1 text-[10px] text-zinc-400">(SDK暂不支持)</span>}
+                      </span>
                     </label>
                   );
                 })}

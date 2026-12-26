@@ -203,8 +203,12 @@ func (c *DeepSeekClient) doRequest(systemPrompt, userPrompt string) (string, err
 
 // ChatCompletionWithUsage 执行对话补全并返回使用量统计
 func (c *DeepSeekClient) ChatCompletionWithUsage(systemPrompt, userPrompt string) (string, *DeepSeekUsage, error) {
+	modelName := strings.TrimSpace(c.Model)
+	if modelName == "" {
+		modelName = "deepseek-chat"
+	}
 	request := DeepSeekRequest{
-		Model: "deepseek-chat",
+		Model: modelName,
 		Messages: []DeepSeekMessage{
 			{
 				Role:    "system",
@@ -215,7 +219,9 @@ func (c *DeepSeekClient) ChatCompletionWithUsage(systemPrompt, userPrompt string
 				Content: userPrompt,
 			},
 		},
-		Stream: false,
+		Temperature: 0.7,
+		MaxTokens:   c.MaxTokens,
+		Stream:      false,
 	}
 
 	jsonData, err := json.Marshal(request)
@@ -237,7 +243,7 @@ func (c *DeepSeekClient) ChatCompletionWithUsage(systemPrompt, userPrompt string
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return "", nil, fmt.Errorf("读取响应失败: %v", err)
 	}

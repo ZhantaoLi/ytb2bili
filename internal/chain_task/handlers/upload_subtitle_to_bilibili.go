@@ -61,6 +61,7 @@ type UploadSubtitleToBilibili struct {
 	base.BaseTask
 	App               *core.AppServer
 	SavedVideoService *services.SavedVideoService
+	LoginStore        *storage.LoginStore
 }
 
 func NewUploadSubtitleToBilibili(name string, app *core.AppServer, stateManager *manager.StateManager, client *cos.CosClient, savedVideoService *services.SavedVideoService) *UploadSubtitleToBilibili {
@@ -120,7 +121,10 @@ func (t *UploadSubtitleToBilibili) Execute(context map[string]interface{}) bool 
 	}
 
 	// 3. 检查登录信息
-	loginStore := storage.GetDefaultStore()
+	loginStore := t.LoginStore
+	if loginStore == nil {
+		loginStore = storage.GetDefaultStore()
+	}
 	if !loginStore.IsValid() {
 		t.App.Logger.Error("❌ 没有有效的 Bilibili 登录信息，无法上传字幕")
 		context["error"] = "未登录 Bilibili"
@@ -140,21 +144,41 @@ func (t *UploadSubtitleToBilibili) Execute(context map[string]interface{}) bool 
 
 	// 5. 上传字幕文件
 	uploadedCount := 0
+	primaryChinesePresent := false
+	primaryChineseUploaded := false
+	var lastErr error
 	for _, subtitleFile := range subtitleFiles {
-		t.App.Logger.Infof("📝 正在上传字幕: %s", filepath.Base(subtitleFile.Path))
+		isPrimaryZh := subtitleFile.Language == "zh-Hans" || subtitleFile.Language == "zh-CN"
+		if isPrimaryZh {
+			primaryChinesePresent = true
+		}
+		t.App.Logger.Infof("📝 正在上传字幕: %s (%s)", filepath.Base(subtitleFile.Path), subtitleFile.Language)
 
 		usedLang, err := t.uploadSubtitleWithFallback(uploader, bvid, subtitleFile.Path, subtitleFile.Language)
 		if err != nil {
+			lastErr = err
 			t.App.Logger.Errorf("❌ 上传字幕失败 %s: %v", subtitleFile.Path, err)
-			// 继续上传其他字幕文件，不因为一个失败就停止
 			continue
 		}
 
 		t.App.Logger.Infof("✅ 字幕上传成功: %s (%s)", filepath.Base(subtitleFile.Path), usedLang)
 		uploadedCount++
+		if isPrimaryZh {
+			primaryChineseUploaded = true
+		}
 	}
 
-	// 6. 记录结果
+	// 6. 记录结果：若存在主中文字幕但上传失败，不得仅因原文字幕成功而标记完成
+	if primaryChinesePresent && !primaryChineseUploaded {
+		errMsg := "中文字幕上传失败"
+		if lastErr != nil {
+			errMsg = fmt.Sprintf("中文字幕上传失败: %v", lastErr)
+		}
+		t.App.Logger.Errorf("❌ %s", errMsg)
+		context["error"] = errMsg
+		return false
+	}
+
 	if uploadedCount > 0 {
 		t.App.Logger.Info("========================================")
 		t.App.Logger.Infof("✅ 字幕上传完成！成功上传 %d 个字幕文件", uploadedCount)
@@ -163,11 +187,10 @@ func (t *UploadSubtitleToBilibili) Execute(context map[string]interface{}) bool 
 
 		context["subtitle_upload_count"] = uploadedCount
 		return true
-	} else {
-		t.App.Logger.Error("❌ 没有成功上传任何字幕文件")
-		context["error"] = "字幕上传失败"
-		return false
 	}
+	t.App.Logger.Error("❌ 没有成功上传任何字幕文件")
+	context["error"] = "字幕上传失败"
+	return false
 }
 
 // SubtitleFileInfo 字幕文件信息
@@ -176,37 +199,81 @@ type SubtitleFileInfo struct {
 	Language string
 }
 
-// findSubtitleFiles 查找字幕文件
+// inferOriginalSubtitleLanguage 根据目录中的语言副件、probe.json 或文本字符集推断 en.srt（OriginalSRT）的真实语种。
+func inferOriginalSubtitleLanguage(videoDir, srtPath string) string {
+	// 1. 检查是否存在同目录的其他非 zh/en 语种文件（bcut_handler 会同步写入 <baseLang>.srt）
+	for _, cand := range []struct {
+		file string
+		lang string
+	}{
+		{"ja.srt", "ja"},
+		{"ko.srt", "ko"},
+		{"fr.srt", "fr"},
+		{"de.srt", "de"},
+		{"es.srt", "es"},
+		{"ru.srt", "ru"},
+	} {
+		if info, err := os.Stat(filepath.Join(videoDir, cand.file)); err == nil && !info.IsDir() && info.Size() > 0 {
+			return cand.lang
+		}
+	}
+	// 2. 基于 SRT 内容脚本分布推断（日文假名 / 韩文谚文 / 中文汉字）
+	if raw, err := os.ReadFile(srtPath); err == nil && len(raw) > 0 {
+		if len(raw) > 8192 {
+			raw = raw[:8192]
+		}
+		var han, kana, hangul, latin int
+		for _, r := range string(raw) {
+			switch {
+			case (r >= 0x3040 && r <= 0x30FF):
+				kana++
+			case (r >= 0xAC00 && r <= 0xD7AF):
+				hangul++
+			case (r >= 0x4E00 && r <= 0x9FFF):
+				han++
+			case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'):
+				latin++
+			}
+		}
+		if kana >= 10 {
+			return "ja"
+		}
+		if hangul >= 10 {
+			return "ko"
+		}
+		if han >= 20 && han > latin {
+			return "zh-Hans"
+		}
+	}
+	return "en"
+}
+
+// findSubtitleFiles 查找字幕文件（忽略空文件、目录以及临时产物 zh_optimized.srt）
 func (t *UploadSubtitleToBilibili) findSubtitleFiles() []SubtitleFileInfo {
 	var subtitleFiles []SubtitleFileInfo
 
-	// 检查常见的字幕文件
-	subtitleFilesToCheck := []struct {
-		filename string
-		language string
-	}{
-		{"zh.srt", "zh-Hans"},
-		{"zh_optimized.srt", "zh-Hans"}, // 中文简体
-		{"en.srt", "en"},                // 英文
-		//{"zh-cn.srt", "zh-Hans"}, // 中文简体
-		//{"zh-tw.srt", "zh-Hant"}, // 中文繁体
-		//{"ja.srt", "ja"},         // 日文
-		//{"ko.srt", "ko"},         // 韩文
+	seenLang := make(map[string]bool)
+
+	zhPath := filepath.Join(t.StateManager.CurrentDir, "zh.srt")
+	if info, err := os.Stat(zhPath); err == nil && !info.IsDir() && info.Size() > 0 {
+		seenLang["zh-Hans"] = true
+		subtitleFiles = append(subtitleFiles, SubtitleFileInfo{
+			Path:     zhPath,
+			Language: "zh-Hans",
+		})
+		t.App.Logger.Infof("🎯 找到字幕文件: zh.srt (zh-Hans)")
 	}
 
-	seenLang := make(map[string]bool)
-	for _, item := range subtitleFilesToCheck {
-		if seenLang[item.language] {
-			continue
-		}
-		fullPath := filepath.Join(t.StateManager.CurrentDir, item.filename)
-		if _, err := os.Stat(fullPath); err == nil {
-			seenLang[item.language] = true
+	origPath := filepath.Join(t.StateManager.CurrentDir, "en.srt")
+	if info, err := os.Stat(origPath); err == nil && !info.IsDir() && info.Size() > 0 {
+		lang := inferOriginalSubtitleLanguage(t.StateManager.CurrentDir, origPath)
+		if !seenLang[lang] {
+			seenLang[lang] = true
 			subtitleFiles = append(subtitleFiles, SubtitleFileInfo{
-				Path:     fullPath,
-				Language: item.language,
+				Path:     origPath,
+				Language: lang,
 			})
-			t.App.Logger.Infof("🎯 找到字幕文件: %s (%s)", item.filename, item.language)
+			t.App.Logger.Infof("🎯 找到字幕文件: en.srt (%s)", lang)
 		}
 	}
 

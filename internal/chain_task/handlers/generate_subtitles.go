@@ -80,6 +80,20 @@ func (t *GenerateSubtitles) Execute(context map[string]interface{}) bool {
 	t.App.Logger.Info("开始生成字幕文件")
 	t.App.Logger.Info("========================================")
 
+	// 0. 单视频显式跳过字幕
+	if t.StateManager != nil {
+		if override, err := LoadVideoUploadConfigOverride(t.StateManager.CurrentDir); err == nil && override != nil && override.SkipSubtitles != nil && *override.SkipSubtitles {
+			reason := "任务已设置为跳过字幕与 ASR"
+			t.App.Logger.Infof("⏭️  %s", reason)
+			markSubtitleUploadSkippedForVideo(t.StateManager.CurrentDir, t.StateManager.VideoID, t.App.DB, reason)
+			context["step_skipped"] = true
+			context["skip_reason"] = reason
+			return true
+		}
+	}
+
+	skipOnNoSubtitle := t.App != nil && t.App.Config != nil && t.App.Config.GetWhisperConfig().SkipOnNoSubtitle
+
 	// 1. 从数据库读取视频信息
 	savedVideo, err := t.SavedVideoService.GetVideoByID(t.StateManager.Id)
 	if err != nil {
@@ -97,6 +111,14 @@ func (t *GenerateSubtitles) Execute(context map[string]interface{}) bool {
 
 	// 2. 检查字幕数据是否存在
 	if isEmptySubtitleJSON(savedVideo.Subtitles) {
+		if skipOnNoSubtitle {
+			reason := "数据库中没有可用字幕，已按配置跳过字幕步骤"
+			t.App.Logger.Warnf("⏭️  %s", reason)
+			markSubtitleUploadSkippedForVideo(t.StateManager.CurrentDir, t.StateManager.VideoID, t.App.DB, reason)
+			context["step_skipped"] = true
+			context["skip_reason"] = reason
+			return true
+		}
 		errMsg := "数据库中没有可用字幕；请使用 B站必剪转录 步骤生成字幕"
 		t.App.Logger.Warn("⚠️  " + errMsg)
 		context["error"] = errMsg
@@ -113,6 +135,14 @@ func (t *GenerateSubtitles) Execute(context map[string]interface{}) bool {
 	}
 
 	if len(subtitles) == 0 {
+		if skipOnNoSubtitle {
+			reason := "字幕数据为空，已按配置跳过字幕步骤"
+			t.App.Logger.Warnf("⏭️  %s", reason)
+			markSubtitleUploadSkippedForVideo(t.StateManager.CurrentDir, t.StateManager.VideoID, t.App.DB, reason)
+			context["step_skipped"] = true
+			context["skip_reason"] = reason
+			return true
+		}
 		errMsg := "字幕数据为空；请使用 B站必剪转录 步骤生成字幕"
 		t.App.Logger.Warn("⚠️  " + errMsg)
 		context["error"] = errMsg
@@ -219,8 +249,12 @@ func (t *GenerateSubtitles) findSourceVideo() (string, error) {
 }
 
 func (t *GenerateSubtitles) splitVideoForASR(videoPath string, segmentSeconds int) ([]string, error) {
-	segmentsDir := filepath.Join(t.StateManager.CurrentDir, "asr_segments", fmt.Sprintf("%d", os.Getpid()))
-	if err := os.MkdirAll(segmentsDir, 0755); err != nil {
+	asrRoot := filepath.Join(t.StateManager.CurrentDir, "asr_segments")
+	if err := os.MkdirAll(asrRoot, 0755); err != nil {
+		return nil, err
+	}
+	segmentsDir, err := os.MkdirTemp(asrRoot, "seg-*")
+	if err != nil {
 		return nil, err
 	}
 

@@ -137,21 +137,51 @@ export default function SubtitleEditorPanel({
     }
   };
 
+  const decodeLocalSubtitleFile = async (file: File): Promise<{ text: string; transcodedFrom?: string }> => {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    // 检测 UTF-16 BOM
+    if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+      return { text: new TextDecoder('utf-16le').decode(bytes), transcodedFrom: 'UTF-16LE' };
+    }
+    if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+      return { text: new TextDecoder('utf-16be').decode(bytes), transcodedFrom: 'UTF-16BE' };
+    }
+    try {
+      return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) };
+    } catch {
+      try {
+        return { text: new TextDecoder('gb18030', { fatal: true }).decode(bytes), transcodedFrom: 'GBK/GB18030' };
+      } catch {
+        throw new Error('字幕文件编码无法识别，请转换为 UTF-8 编码的 .srt 文件后重试');
+      }
+    }
+  };
+
   const handleLocalFileReplace = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const text = await file.text();
+      if (file.size > 2 * 1024 * 1024) {
+        setFeedback({ type: 'error', text: '本地字幕文件超过 2MB 上限' });
+        return;
+      }
+      const { text, transcodedFrom } = await decodeLocalSubtitleFile(file);
+      if (!text.includes('-->')) {
+        setFeedback({ type: 'error', text: '字幕文件缺少有效的时间轴标记 (-->)' });
+        return;
+      }
       const targetName = activeFile || 'zh.srt';
       setSaving(true);
       setFeedback(null);
       const res = await apiFetch(`/videos/${encodeURIComponent(videoId)}/subtitles`, {
         method: 'PUT',
-        body: JSON.stringify({ filename: targetName, content: text }),
+        body: JSON.stringify({ filename: targetName, content: text, replace_full_file: true }),
       });
       const json = await res.json();
       if (json.code === 200 || json.code === 0) {
-        setFeedback({ type: 'success', text: `已用本地文件替换 ${targetName}` });
+        const encHint = transcodedFrom ? `（已自动从 ${transcodedFrom} 转为 UTF-8）` : '';
+        setFeedback({ type: 'success', text: `已用本地文件完整替换 ${targetName}${encHint}` });
         await loadSubtitles();
         onUpdated?.();
       } else {
@@ -341,16 +371,18 @@ export default function SubtitleEditorPanel({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={saving}
+                title={`上传本地 .srt 完整替换当前选中的 ${activeFile || 'zh.srt'}`}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>替换 .srt</span>
+                <span>替换 {activeFile || 'zh.srt'}</span>
               </button>
               <button
                 type="button"
                 onClick={handleSaveContent}
-                disabled={saving}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs text-white disabled:opacity-50"
+                disabled={saving || Boolean(currentFile?.truncated)}
+                title={currentFile?.truncated ? '字幕超过 512KB 预览上限，已禁止直接覆盖，请使用「替换」上传完整文件' : '保存当前编辑的字幕'}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs text-white disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
                 <span>保存修改</span>
@@ -361,13 +393,14 @@ export default function SubtitleEditorPanel({
           <textarea
             rows={8}
             value={draftContent}
+            readOnly={Boolean(currentFile?.truncated)}
             onChange={(e) => setDraftContent(e.target.value)}
             spellCheck={false}
-            className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 p-3 font-mono text-xs text-zinc-800 dark:text-zinc-200 leading-relaxed"
+            className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 p-3 font-mono text-xs text-zinc-800 dark:text-zinc-200 leading-relaxed read-only:opacity-80"
           />
           {currentFile?.truncated && (
             <p className="text-[11px] text-amber-600 dark:text-amber-400">
-              该字幕文件较大，预览仅展示前 512 KB；建议使用「下载」查看全文或「替换 .srt」整体覆盖。
+              该字幕文件超过 512 KB 预览上限，当前文本框为只读且已禁用直接保存，避免截断原文件；请先「下载」或直接用「替换 {activeFile || 'zh.srt'}」上传完整本地字幕。
             </p>
           )}
         </>

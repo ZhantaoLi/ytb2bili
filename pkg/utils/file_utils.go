@@ -73,11 +73,13 @@ func CopyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer destination.Close()
 
 	// 复制文件内容
-	_, err = io.Copy(destination, source)
-	return err
+	if _, err = io.Copy(destination, source); err != nil {
+		_ = destination.Close()
+		return err
+	}
+	return destination.Close()
 }
 func GetFilePathDir(src string) string {
 

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/handlers"
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/manager"
@@ -58,7 +59,7 @@ func (h *VideoHandler) resolveSavedVideoParam(c *gin.Context) (*model.SavedVideo
 }
 
 func (h *VideoHandler) resolveOrCreateVideoDir(savedVideo *model.SavedVideo) string {
-	if dir := h.getVideoDirectory(savedVideo.VideoID); dir != "" {
+	if dir := h.getVideoDirectory(savedVideo.VideoID); dir != "" && !strings.ContainsAny(dir, "*?[") {
 		return dir
 	}
 	baseDir := h.App.Config.FileUpDir
@@ -102,15 +103,14 @@ func (h *VideoHandler) probeVideoURL(c *gin.Context) {
 	if extracted := utils.ExtractDouyinShareURL(rawURL); extracted != "" {
 		rawURL = extracted
 	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		c.JSON(http.StatusBadRequest, VideoListResponse{Code: 400, Message: "无效的视频链接格式"})
+	platform, _, err := utils.ValidatePlatformVideoURL(rawURL)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, VideoListResponse{Code: 400, Message: "不支持或非法的视频链接: " + err.Error()})
 		return
 	}
 
 	videoID := utils.ExtractVideoID(rawURL)
-	lower := strings.ToLower(rawURL)
-	if strings.Contains(lower, "douyin.com") || strings.Contains(lower, "iesdouyin.com") {
+	if platform == "douyin" {
 		info := &handlers.VideoProbeInfo{
 			VideoID:         videoID,
 			URL:             rawURL,
@@ -169,8 +169,35 @@ func (h *VideoHandler) skipTaskStep(c *gin.Context) {
 		return
 	}
 
-	if _, err := h.TaskStepService.GetTaskStepByName(savedVideo.VideoID, stepName); err != nil {
+	if isActiveExecutionStatus(savedVideo.Status) {
+		c.JSON(http.StatusBadRequest, VideoListResponse{
+			Code:    400,
+			Message: fmt.Sprintf("当前状态 %s 正在执行中，无法跳过步骤", savedVideo.Status),
+		})
+		return
+	}
+
+	if stepName != "上传字幕到Bilibili" {
+		switch savedVideo.Status {
+		case "200", "299", "300", "399", "400":
+			c.JSON(http.StatusBadRequest, VideoListResponse{
+				Code:    400,
+				Message: fmt.Sprintf("当前状态 %s 已完成准备或已上传，不能再跳过准备步骤「%s」", savedVideo.Status, stepName),
+			})
+			return
+		}
+	}
+
+	step, err := h.TaskStepService.GetTaskStepByName(savedVideo.VideoID, stepName)
+	if err != nil || step == nil {
 		c.JSON(http.StatusNotFound, VideoListResponse{Code: 404, Message: "任务步骤不存在"})
+		return
+	}
+	if step.Status == model.TaskStepStatusRunning || step.Status == model.TaskStepStatusCompleted {
+		c.JSON(http.StatusBadRequest, VideoListResponse{
+			Code:    400,
+			Message: fmt.Sprintf("步骤「%s」当前状态为 %s，不支持跳过", stepName, step.Status),
+		})
 		return
 	}
 
@@ -183,21 +210,25 @@ func (h *VideoHandler) skipTaskStep(c *gin.Context) {
 	videoDir := h.resolveOrCreateVideoDir(savedVideo)
 	skipTrue := true
 
-	// 跳过上传字幕步骤 -> 直接标记任务全部完成 (400)
+	// 跳过上传字幕步骤：若视频已上传（300/399），直接收敛为 400 并按策略清理视频；否则保留当前状态
 	if stepName == "上传字幕到Bilibili" {
 		_ = handlers.MergeVideoUploadConfigOverride(videoDir, func(cfg *handlers.VideoUploadConfigOverride) {
 			cfg.SkipSubtitleUpload = &skipTrue
 		})
+		finalStatus := savedVideo.Status
+		msg := "已设置为跳过字幕上传"
 		if savedVideo.Status == "300" || savedVideo.Status == "399" {
-			_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "400")
+			h.finalizeSkippedSubtitleUpload(savedVideo, videoDir)
+			finalStatus = "400"
+			msg = "已跳过字幕上传，任务标记为全部完成"
 		}
 		c.JSON(http.StatusOK, VideoListResponse{
 			Code:    200,
-			Message: "已跳过字幕上传，任务标记为全部完成",
+			Message: msg,
 			Data: gin.H{
 				"video_id":  savedVideo.VideoID,
 				"step_name": stepName,
-				"status":    "400",
+				"status":    finalStatus,
 			},
 		})
 		return
@@ -206,11 +237,13 @@ func (h *VideoHandler) skipTaskStep(c *gin.Context) {
 	// 跳过字幕/ASR 步骤 -> 同步跳过翻译字幕与后续字幕上传，并续跑剩余准备步骤（下载封面 / 生成视频元数据）
 	if stepName == "B站必剪转录" || stepName == "生成字幕" {
 		_ = h.TaskStepService.SkipTaskStepIfPending(savedVideo.VideoID, "翻译字幕", "上游字幕步骤已手动跳过")
+		_ = h.TaskStepService.SkipTaskStepIfPending(savedVideo.VideoID, "上传字幕到Bilibili", "上游字幕步骤已手动跳过")
 		_ = handlers.MergeVideoUploadConfigOverride(videoDir, func(cfg *handlers.VideoUploadConfigOverride) {
 			cfg.SkipSubtitles = &skipTrue
 			cfg.SkipSubtitleUpload = &skipTrue
 		})
 	} else if stepName == "翻译字幕" {
+		_ = h.TaskStepService.SkipTaskStepIfPending(savedVideo.VideoID, "上传字幕到Bilibili", "翻译字幕已手动跳过")
 		_ = handlers.MergeVideoUploadConfigOverride(videoDir, func(cfg *handlers.VideoUploadConfigOverride) {
 			cfg.SkipSubtitleUpload = &skipTrue
 		})
@@ -350,22 +383,28 @@ func (h *VideoHandler) updateVideoUploadConfig(c *gin.Context) {
 	videoDir := h.resolveOrCreateVideoDir(savedVideo)
 	if err := handlers.MergeVideoUploadConfigOverride(videoDir, func(dst *handlers.VideoUploadConfigOverride) {
 		if req.Title != nil {
-			v := strings.TrimSpace(*req.Title)
-			dst.Title = &v
+			if v := strings.TrimSpace(*req.Title); v != "" {
+				dst.Title = &v
+			}
 		}
 		if req.Description != nil {
 			v := *req.Description
 			dst.Description = &v
 		}
 		if req.Tags != nil {
-			v := strings.TrimSpace(*req.Tags)
-			dst.Tags = &v
+			if v := strings.TrimSpace(*req.Tags); v != "" {
+				dst.Tags = &v
+			}
 		}
 		if req.Copyright != nil {
 			v := *req.Copyright
 			dst.Copyright = &v
+			if v == 1 {
+				empty := ""
+				dst.Source = &empty
+			}
 		}
-		if req.Source != nil {
+		if req.Source != nil && (req.Copyright == nil || *req.Copyright != 1) {
 			v := strings.TrimSpace(*req.Source)
 			dst.Source = &v
 		}
@@ -414,22 +453,11 @@ func (h *VideoHandler) updateVideoUploadConfig(c *gin.Context) {
 		return
 	}
 
-	// 同步标题/简介/标签到数据库展示字段，方便列表与详情即时反映修改
-	dbUpdated := false
-	if req.Title != nil && strings.TrimSpace(*req.Title) != "" {
-		savedVideo.GeneratedTitle = strings.TrimSpace(*req.Title)
-		dbUpdated = true
-	}
-	if req.Description != nil {
-		savedVideo.GeneratedDesc = *req.Description
-		dbUpdated = true
-	}
-	if req.Tags != nil {
-		savedVideo.GeneratedTags = strings.TrimSpace(*req.Tags)
-		dbUpdated = true
-	}
-	if dbUpdated {
-		_ = h.SavedVideoService.UpdateVideo(savedVideo)
+	// 仅在非空标题修改时静默更新展示标题列（UpdateColumn 不刷新 updated_at，避免重置 300 字幕延迟计时器，也不破坏 reset 恢复默认）
+	if req.Title != nil {
+		if trimmedTitle := strings.TrimSpace(*req.Title); trimmedTitle != "" && h.App != nil && h.App.DB != nil {
+			_ = h.App.DB.Model(&model.SavedVideo{}).Where("id = ?", savedVideo.ID).UpdateColumn("generated_title", trimmedTitle).Error
+		}
 	}
 
 	// 若视频已处于 300/399（视频已上传待传字幕）且用户勾选了跳过字幕上传，直接推进为 400
@@ -454,7 +482,7 @@ func (h *VideoHandler) resetVideoUploadConfig(c *gin.Context) {
 		return
 	}
 	videoDir := h.getVideoDirectory(savedVideo.VideoID)
-	if err := handlers.DeleteVideoUploadConfigOverride(videoDir); err != nil {
+	if err := handlers.ResetUploadMetadataOverride(videoDir); err != nil {
 		c.JSON(http.StatusInternalServerError, VideoListResponse{Code: 500, Message: "恢复默认模板失败: " + err.Error()})
 		return
 	}
@@ -464,7 +492,7 @@ func (h *VideoHandler) resetVideoUploadConfig(c *gin.Context) {
 		Message: "已恢复为全局默认模板",
 		Data: gin.H{
 			"config":     effective,
-			"customized": false,
+			"customized": effective.Customized,
 		},
 	})
 }
@@ -502,6 +530,27 @@ func classifySubtitleFile(name string) (role, lang string) {
 	}
 }
 
+func truncateUTF8Bytes(raw []byte, maxBytes int) ([]byte, bool) {
+	if len(raw) <= maxBytes {
+		return raw, false
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(raw[end]) {
+		end--
+	}
+	if end > 0 && !utf8.Valid(raw[:end]) {
+		// 退回至最后一个完整 UTF-8 字符边界
+		for end > 0 {
+			r, size := utf8.DecodeLastRune(raw[:end])
+			if r != utf8.RuneError || size != 1 {
+				break
+			}
+			end--
+		}
+	}
+	return raw[:end], true
+}
+
 func (h *VideoHandler) getVideoSubtitles(c *gin.Context) {
 	savedVideo, ok := h.resolveSavedVideoParam(c)
 	if !ok {
@@ -533,31 +582,26 @@ func (h *VideoHandler) getVideoSubtitles(c *gin.Context) {
 				if readErr != nil {
 					continue
 				}
-				truncated := false
-				if len(raw) > maxSubtitlePreviewBytes {
-					raw = raw[:maxSubtitlePreviewBytes]
-					truncated = true
-				}
-				content := string(raw)
-				lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+				fullLines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
 				cueCount := 0
-				for _, l := range lines {
+				for _, l := range fullLines {
 					if strings.Contains(l, "-->") {
 						cueCount++
 					}
 				}
+				previewBytes, truncated := truncateUTF8Bytes(raw, maxSubtitlePreviewBytes)
 				role, lang := classifySubtitleFile(name)
 				items = append(items, SubtitlePreviewItem{
 					Filename:     name,
 					Role:         role,
 					Language:     lang,
 					SizeBytes:    info.Size(),
-					LineCount:    len(lines),
+					LineCount:    len(fullLines),
 					CueCount:     cueCount,
-					Content:      content,
+					Content:      string(previewBytes),
 					Truncated:    truncated,
 					UpdatedAt:    info.ModTime().Format(time.RFC3339),
-					DownloadPath: fmt.Sprintf("/api/v1/videos/%s/files/%s", savedVideo.VideoID, name),
+					DownloadPath: fmt.Sprintf("/api/v1/videos/%s/files/%s", url.PathEscape(savedVideo.VideoID), url.PathEscape(name)),
 				})
 			}
 		}
@@ -588,10 +632,10 @@ func (h *VideoHandler) getVideoSubtitles(c *gin.Context) {
 
 	delayMinutes := h.App.Config.GetBilibiliConfig().SubtitleUploadDelayMinutes
 	if delayMinutes < 0 {
-		delayMinutes = 60
+		delayMinutes = 0
 	}
 	var estimatedUploadAt string
-	if savedVideo.Status == "300" && !skipSubtitleUpload {
+	if savedVideo.Status == "300" && !skipSubtitleUpload && h.App.Config.IsAutoUpload() {
 		eta := savedVideo.UpdatedAt.Add(time.Duration(delayMinutes) * time.Minute)
 		estimatedUploadAt = eta.Format(time.RFC3339)
 	}
@@ -612,6 +656,26 @@ type UpdateVideoSubtitlesRequest struct {
 	Filename           *string `json:"filename,omitempty"`
 	Content            *string `json:"content,omitempty"`
 	SkipSubtitleUpload *bool   `json:"skip_subtitle_upload,omitempty"`
+	ReplaceFullFile    bool    `json:"replace_full_file,omitempty"`
+}
+
+func isValidSubtitleSaveFilename(filename string) bool {
+	if filename == "" || filepath.Base(filename) != filename || strings.ContainsAny(filename, `/\:`) {
+		return false
+	}
+	for _, r := range filename {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	lower := strings.ToLower(filename)
+	if !strings.HasSuffix(lower, ".srt") {
+		return false
+	}
+	if lower == "zh_optimized.srt" || strings.HasPrefix(lower, "youtube_captions") {
+		return false
+	}
+	return true
 }
 
 func (h *VideoHandler) updateVideoSubtitles(c *gin.Context) {
@@ -625,22 +689,17 @@ func (h *VideoHandler) updateVideoSubtitles(c *gin.Context) {
 		return
 	}
 
-	videoDir := h.resolveOrCreateVideoDir(savedVideo)
-	if err := os.MkdirAll(videoDir, 0755); err != nil {
-		c.JSON(http.StatusInternalServerError, VideoListResponse{Code: 500, Message: "创建视频目录失败: " + err.Error()})
-		return
-	}
-
-	if req.Filename != nil || req.Content != nil {
-		filename := ""
+	// 先完成全部输入校验，再创建目录与写盘
+	var filename, content string
+	writingFile := req.Filename != nil || req.Content != nil
+	if writingFile {
 		if req.Filename != nil {
 			filename = strings.TrimSpace(*req.Filename)
 		}
-		if filename == "" || filepath.Base(filename) != filename || strings.ContainsAny(filename, `/\`) || !strings.HasSuffix(strings.ToLower(filename), ".srt") {
+		if !isValidSubtitleSaveFilename(filename) {
 			c.JSON(http.StatusBadRequest, VideoListResponse{Code: 400, Message: "仅允许保存安全的 .srt 字幕文件名（如 zh.srt 或 en.srt）"})
 			return
 		}
-		content := ""
 		if req.Content != nil {
 			content = *req.Content
 		}
@@ -656,10 +715,27 @@ func (h *VideoHandler) updateVideoSubtitles(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, VideoListResponse{Code: 400, Message: "字幕内容缺少有效的时间轴标记 (-->)"})
 			return
 		}
+	}
 
+	videoDir := h.resolveOrCreateVideoDir(savedVideo)
+	if writingFile {
 		targetPath := filepath.Join(videoDir, filename)
 		if !isPathInsideDirectory(videoDir, targetPath) {
 			c.JSON(http.StatusBadRequest, VideoListResponse{Code: 400, Message: "非法的字幕文件路径"})
+			return
+		}
+		// 防截断覆盖：如果磁盘原文件超过 512KB 预览上限且不是整文件替换上传，拒绝直接覆盖
+		if !req.ReplaceFullFile {
+			if existingInfo, statErr := os.Stat(targetPath); statErr == nil && !existingInfo.IsDir() && existingInfo.Size() > maxSubtitlePreviewBytes {
+				c.JSON(http.StatusBadRequest, VideoListResponse{
+					Code:    400,
+					Message: "当前字幕超过 512KB 预览上限，为避免截断覆盖，请先下载后使用「上传本地 .srt 替换」完整覆盖",
+				})
+				return
+			}
+		}
+		if err := os.MkdirAll(videoDir, 0755); err != nil {
+			c.JSON(http.StatusInternalServerError, VideoListResponse{Code: 500, Message: "创建视频目录失败: " + err.Error()})
 			return
 		}
 		if err := os.WriteFile(targetPath, []byte(content), 0644); err != nil {

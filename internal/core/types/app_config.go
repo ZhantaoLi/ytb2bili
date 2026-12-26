@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/BurntSushi/toml"
+	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
 )
 
 // AppConfig 应用程序配置
@@ -218,9 +219,9 @@ type WhisperConfig struct {
 
 // StorageConfig 存储与临时产物自动清理配置
 type StorageConfig struct {
-	AutoCleanTempAudio     bool `toml:"auto_clean_temp_audio"`     // 准备完成后自动清理 bcut_segments/ 与临时 mp3/wav（默认 true）
-	AutoCleanUploadedVideo bool `toml:"auto_clean_uploaded_video"` // 全部上传完成(400)后自动清理本地原始视频文件（默认 false）
-	RetentionDays          int  `toml:"retention_days"`            // 已全部完成(400)任务大视频保留天数，0 表示不按天数自动清理
+	AutoCleanTempAudio     bool `toml:"auto_clean_temp_audio" json:"auto_clean_temp_audio"`         // 准备完成后自动清理 bcut_segments/ 与临时 mp3/wav（默认 true）
+	AutoCleanUploadedVideo bool `toml:"auto_clean_uploaded_video" json:"auto_clean_uploaded_video"` // 全部上传完成(400)后自动清理本地原始视频文件（默认 false）
+	RetentionDays          int  `toml:"retention_days" json:"retention_days"`                       // 已全部完成(400)任务大视频保留天数，0 表示不按天数自动清理
 }
 
 // DefaultStorageConfig 返回安全保守的默认存储清理策略。
@@ -560,6 +561,7 @@ func saveConfigLocked(config *AppConfig) error {
 			if openErr != nil {
 				return fmt.Errorf("rename failed (%w) and fallback open failed: %v", err, openErr)
 			}
+			_ = f.Chmod(0600)
 			if _, writeErr := f.Write(buf.Bytes()); writeErr != nil {
 				_ = f.Close()
 				return writeErr
@@ -568,11 +570,16 @@ func saveConfigLocked(config *AppConfig) error {
 				_ = f.Close()
 				return syncErr
 			}
-			return f.Close()
+			closeErr := f.Close()
+			if closeErr == nil {
+				_ = utils.HardenSecretPath(config.Path, false)
+			}
+			return closeErr
 		}
 		return err
 	}
 	cleanupTmp = false
+	_ = utils.HardenSecretPath(config.Path, false)
 	return nil
 }
 

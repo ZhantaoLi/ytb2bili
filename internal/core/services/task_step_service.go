@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
@@ -266,6 +267,7 @@ func (s *TaskStepService) GetTaskProgress(videoID string) (map[string]interface{
 	totalSteps := len(steps)
 	completedSteps := 0
 	failedSteps := 0
+	runningSteps := 0
 	currentStep := ""
 
 	for _, step := range steps {
@@ -275,6 +277,7 @@ func (s *TaskStepService) GetTaskProgress(videoID string) (map[string]interface{
 		case model.TaskStepStatusFailed:
 			failedSteps++
 		case model.TaskStepStatusRunning:
+			runningSteps++
 			currentStep = step.StepName
 		}
 	}
@@ -284,6 +287,7 @@ func (s *TaskStepService) GetTaskProgress(videoID string) (map[string]interface{
 		"completed_steps":  completedSteps,
 		"failed_steps":     failedSteps,
 		"current_step":     currentStep,
+		"is_running":       runningSteps > 0,
 		"progress_percent": 0,
 	}
 
@@ -581,7 +585,12 @@ func (s *TaskStepService) ResumePreparationSteps(videoID string, useBcut bool) (
 	if err := s.InitTaskSteps(videoID); err != nil {
 		return "", false, err
 	}
-	_ = s.SkipTaskStepIfPending(videoID, inactiveSubtitleBranchStepName(useBcut), "subtitle branch not selected")
+	inactiveStep := inactiveSubtitleBranchStepName(useBcut)
+	activeStep := "B站必剪转录"
+	if !useBcut {
+		activeStep = "生成字幕"
+	}
+	_ = s.SkipTaskStepIfPending(videoID, inactiveStep, "subtitle branch not selected")
 
 	var steps []model.TaskStep
 	if err := s.DB.Where("video_id = ?", videoID).Find(&steps).Error; err != nil {
@@ -590,6 +599,24 @@ func (s *TaskStepService) ResumePreparationSteps(videoID string, useBcut bool) (
 	byName := make(map[string]model.TaskStep, len(steps))
 	for _, st := range steps {
 		byName[st.StepName] = st
+	}
+
+	// 若当前仍有步骤在运行中，拒绝重复重置
+	for _, st := range steps {
+		if st.Status == model.TaskStepStatusRunning {
+			return "", false, fmt.Errorf("步骤「%s」正在运行中，请等待完成", st.StepName)
+		}
+	}
+
+	// 若切换了 WhisperConfig.Enabled，原本因“未选中分支”被跳过的当前活跃字幕分支需恢复待执行
+	if st, ok := byName[activeStep]; ok && st.Status == model.TaskStepStatusSkipped {
+		if strings.Contains(st.ResultData, "subtitle branch not selected") || strings.Contains(st.ErrorMsg, "subtitle branch not selected") {
+			if err := s.ResetTaskStep(videoID, activeStep); err != nil {
+				return "", false, err
+			}
+			st.Status = model.TaskStepStatusPending
+			byName[activeStep] = st
+		}
 	}
 
 	for _, name := range PreparationStepNames(useBcut) {

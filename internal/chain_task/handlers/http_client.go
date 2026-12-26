@@ -5,10 +5,60 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
 )
+
+const maxCachedProxyTransports = 16
+
+var (
+	proxyTransportMu    sync.RWMutex
+	proxyTransportCache = make(map[string]*http.Transport)
+	proxyTransportOrder = make([]string, 0, maxCachedProxyTransports)
+)
+
+func getPooledProxyTransport(proxyRaw string) *http.Transport {
+	proxyURL, err := url.Parse(proxyRaw)
+	if err != nil || proxyURL.Host == "" {
+		return nil
+	}
+
+	proxyTransportMu.RLock()
+	if tr, ok := proxyTransportCache[proxyRaw]; ok {
+		proxyTransportMu.RUnlock()
+		return tr
+	}
+	proxyTransportMu.RUnlock()
+
+	proxyTransportMu.Lock()
+	defer proxyTransportMu.Unlock()
+	if tr, ok := proxyTransportCache[proxyRaw]; ok {
+		return tr
+	}
+	if len(proxyTransportOrder) >= maxCachedProxyTransports {
+		oldest := proxyTransportOrder[0]
+		proxyTransportOrder = proxyTransportOrder[1:]
+		if oldTr, ok := proxyTransportCache[oldest]; ok {
+			oldTr.CloseIdleConnections()
+			delete(proxyTransportCache, oldest)
+		}
+	}
+
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr = base.Clone()
+		tr.Proxy = http.ProxyURL(proxyURL)
+	} else {
+		tr = &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+		}
+	}
+	proxyTransportCache[proxyRaw] = tr
+	proxyTransportOrder = append(proxyTransportOrder, proxyRaw)
+	return tr
+}
 
 func isLoopbackURL(raw string) bool {
 	if strings.TrimSpace(raw) == "" {
@@ -29,7 +79,8 @@ func isLoopbackURL(raw string) bool {
 }
 
 // newProxyAwareHTTPClient creates an HTTP client that honors ProxyConfig unless
-// the target URL points to a loopback address (such as local Ollama or DeepLX).
+// the target URL points to a loopback address (such as local Ollama or DeepLX),
+// reusing pooled transports per proxy URL to avoid connection-pool leaks.
 func newProxyAwareHTTPClient(proxyCfg types.ProxyConfig, targetURL string, timeout time.Duration) *http.Client {
 	client := &http.Client{Timeout: timeout}
 	if !proxyCfg.UseProxy {
@@ -39,18 +90,8 @@ func newProxyAwareHTTPClient(proxyCfg types.ProxyConfig, targetURL string, timeo
 	if proxyRaw == "" || isLoopbackURL(targetURL) {
 		return client
 	}
-	proxyURL, err := url.Parse(proxyRaw)
-	if err != nil || proxyURL.Host == "" {
-		return client
-	}
-	if base, ok := http.DefaultTransport.(*http.Transport); ok {
-		tr := base.Clone()
-		tr.Proxy = http.ProxyURL(proxyURL)
+	if tr := getPooledProxyTransport(proxyRaw); tr != nil {
 		client.Transport = tr
-	} else {
-		client.Transport = &http.Transport{
-			Proxy: http.ProxyURL(proxyURL),
-		}
 	}
 	return client
 }

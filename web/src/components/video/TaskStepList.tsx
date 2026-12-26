@@ -91,7 +91,7 @@ export default function TaskStepList({ steps, onRetryStep, onSkipStep, isRetryin
   };
 
   // 按步骤顺序排序
-  const sortedSteps = [...steps].sort((a, b) => a.step_order - b.step_order);
+  const sortedSteps = [...(steps || [])].sort((a, b) => a.step_order - b.step_order);
 
   return (
     <div className="bg-white rounded-lg shadow-sm border border-gray-200">
@@ -109,7 +109,7 @@ export default function TaskStepList({ steps, onRetryStep, onSkipStep, isRetryin
           const isCurrentlyRetrying = retryingStep === step.step_name;
 
           return (
-            <div key={step.id} className="px-6 py-4 hover:bg-gray-50 transition-colors">
+            <div key={step.id || step.step_name} className="px-6 py-4 hover:bg-gray-50 transition-colors">
               <div className="flex items-center justify-between">
                 <div className="flex items-center space-x-4 flex-1">
                   {/* 步骤序号 */}

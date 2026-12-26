@@ -108,7 +108,7 @@ var ErrVideoRunning = errors.New("video is currently running")
 func (s *SavedVideoService) HardDeleteWithSteps(id uint, videoID string) error {
 	return s.DB.Transaction(func(tx *gorm.DB) error {
 		res := tx.Unscoped().
-			Where("id = ? AND status NOT IN ?", id, []string{"001", "002", "200", "201", "300", "301"}).
+			Where("id = ? AND status NOT IN ?", id, []string{"002", "201", "301"}).
 			Delete(&model.SavedVideo{})
 		if res.Error != nil {
 			return res.Error

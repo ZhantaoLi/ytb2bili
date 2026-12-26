@@ -255,8 +255,8 @@ func safeUploadTempPath(tempDir, filename string) (string, error) {
 	if filename == "" || filename == "." || filename == ".." {
 		return "", fmt.Errorf("empty filename")
 	}
-	if filepath.IsAbs(filename) || strings.ContainsAny(filename, `/\`) {
-		return "", fmt.Errorf("path separators are not allowed")
+	if filepath.IsAbs(filename) || strings.ContainsAny(filename, `/\:`) || hasControlRune(filename) {
+		return "", fmt.Errorf("path separators or invalid characters are not allowed")
 	}
 
 	return filepath.Join(tempDir, fmt.Sprintf("%s_%s", uuid.NewString(), filename)), nil

@@ -67,20 +67,25 @@ func NewYouTubeThumbnailDownloader(opt DownloadOptions) *YouTubeThumbnailDownloa
 	return &YouTubeThumbnailDownloader{Options: opt}
 }
 
-func (d *YouTubeThumbnailDownloader) httpClient() (*http.Client, error) {
+func (d *YouTubeThumbnailDownloader) httpClient() (*http.Client, func(), error) {
 	client := &http.Client{Timeout: d.Options.Timeout}
 	if strings.TrimSpace(d.Options.ProxyURL) == "" {
-		return client, nil
+		return client, func() {}, nil
 	}
 
 	proxyURL, err := url.Parse(d.Options.ProxyURL)
 	if err != nil {
-		return nil, fmt.Errorf("代理地址无效: %v", err)
+		return nil, func() {}, fmt.Errorf("代理地址无效: %v", err)
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
 	transport.Proxy = http.ProxyURL(proxyURL)
 	client.Transport = transport
-	return client, nil
+	return client, transport.CloseIdleConnections, nil
 }
 
 func (d *YouTubeThumbnailDownloader) buildFilePath(videoID string, quality ImageQuality, customFilename string) (string, error) {
@@ -116,10 +121,11 @@ func (d *YouTubeThumbnailDownloader) downloadSingleQuality(videoID string, quali
 		}
 	}
 	var lastErr error
-	client, err := d.httpClient()
+	client, cleanupClient, err := d.httpClient()
 	if err != nil {
 		return DownloadResult{Success: false, ErrorMessage: err.Error(), Quality: string(quality)}
 	}
+	defer cleanupClient()
 	for attempt := 0; attempt < d.Options.MaxRetries; attempt++ {
 		log.Printf("尝试下载 %s 质量图片，第 %d 次: %s", quality, attempt+1, url)
 		resp, err := client.Get(url)
@@ -133,12 +139,12 @@ func (d *YouTubeThumbnailDownloader) downloadSingleQuality(videoID string, quali
 				if !strings.HasPrefix(resp.Header.Get("Content-Type"), "image") {
 					return DownloadResult{Success: false, ErrorMessage: "响应内容不是图片", Quality: string(quality)}, true
 				}
-				tmpPath := filePath + ".tmp"
-				f, err := os.Create(tmpPath)
+				f, err := os.CreateTemp(filepath.Dir(filePath), ".thumb-*.tmp")
 				if err != nil {
 					return DownloadResult{Success: false, ErrorMessage: err.Error(), Quality: string(quality)}, true
 				}
-				sz, copyErr := io.Copy(f, resp.Body)
+				tmpPath := f.Name()
+				sz, copyErr := io.Copy(f, io.LimitReader(resp.Body, 20<<20))
 				closeErr := f.Close()
 				if copyErr != nil {
 					_ = os.Remove(tmpPath)

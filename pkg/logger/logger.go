@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"gopkg.in/natefinch/lumberjack.v2"
@@ -41,11 +42,11 @@ func NewLogger(debug bool) (*zap.SugaredLogger, error) {
 		level = zapcore.DebugLevel
 	}
 
-	// 配置输出
+	// 配置输出（统一经过脱敏层，避免凭据/Cookie/代理密码写入日志）
 	var writeSyncer zapcore.WriteSyncer
 	if debug {
 		// 开发环境输出到控制台
-		writeSyncer = zapcore.AddSync(os.Stdout)
+		writeSyncer = zapcore.Lock(zapcore.AddSync(utils.NewRedactingWriter(os.Stdout)))
 	} else {
 		// 生产环境输出到文件
 		lumberJackLogger := &lumberjack.Logger{
@@ -55,7 +56,7 @@ func NewLogger(debug bool) (*zap.SugaredLogger, error) {
 			MaxAge:     30, // days
 			Compress:   true,
 		}
-		writeSyncer = zapcore.AddSync(lumberJackLogger)
+		writeSyncer = zapcore.Lock(zapcore.AddSync(utils.NewRedactingWriter(lumberJackLogger)))
 	}
 
 	// 创建核心日志器
@@ -79,7 +80,7 @@ func GetLogger() *zap.SugaredLogger {
 	encoder := getEncoder()
 	writerSyncer := getLogWriter()
 	fileCore := zapcore.NewCore(encoder, writerSyncer, logLevel)
-	consoleOutput := zapcore.Lock(os.Stdout)
+	consoleOutput := zapcore.Lock(zapcore.AddSync(utils.NewRedactingWriter(os.Stdout)))
 	consoleCore := zapcore.NewCore(
 		encoder,
 		consoleOutput,
@@ -116,7 +117,7 @@ func getLogWriter() zapcore.WriteSyncer {
 		MaxAge:     30,
 		Compress:   false,
 	}
-	return zapcore.AddSync(lumberJackLogger)
+	return zapcore.Lock(zapcore.AddSync(utils.NewRedactingWriter(lumberJackLogger)))
 }
 
 func getLogLevel(level string) zapcore.Level {

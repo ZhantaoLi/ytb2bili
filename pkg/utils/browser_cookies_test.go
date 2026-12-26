@@ -49,14 +49,27 @@ func TestDetectAvailableCookieBrowserExplicit(t *testing.T) {
 func TestDetectAvailableCookieBrowserAutoWindowsEdgeOnly(t *testing.T) {
 	tmp := t.TempDir()
 	localAppData := filepath.Join(tmp, "Local")
+	programFiles := filepath.Join(tmp, "ProgramFiles")
 	edgeDir := filepath.Join(localAppData, "Microsoft", "Edge", "User Data")
 	if err := os.MkdirAll(edgeDir, 0755); err != nil {
 		t.Fatalf("mkdir edge dir: %v", err)
 	}
+	edgeExe := filepath.Join(programFiles, "Microsoft", "Edge", "Application", "msedge.exe")
+	if err := os.MkdirAll(filepath.Dir(edgeExe), 0755); err != nil {
+		t.Fatalf("mkdir edge exe dir: %v", err)
+	}
+	if err := os.WriteFile(edgeExe, []byte("exe"), 0644); err != nil {
+		t.Fatalf("write edge exe: %v", err)
+	}
+	// 残留 Chrome User Data 目录但无 chrome.exe，不应误判为 Chrome 已安装
+	chromeLeftover := filepath.Join(localAppData, "Google", "Chrome", "User Data")
+	if err := os.MkdirAll(chromeLeftover, 0755); err != nil {
+		t.Fatalf("mkdir chrome leftover: %v", err)
+	}
 
-	browser, ok := detectAvailableCookieBrowser("auto", "windows", tmp, localAppData, filepath.Join(tmp, "Roaming"), os.Stat)
-	if !ok || browser != "edge" {
-		t.Fatalf("expected auto detection to pick edge when Chrome is absent, got (%q, %v)", browser, ok)
+	browsers := detectAvailableCookieBrowsers("auto", "windows", tmp, localAppData, filepath.Join(tmp, "Roaming"), programFiles, "", os.Stat)
+	if len(browsers) != 1 || browsers[0] != "edge" {
+		t.Fatalf("expected auto detection to skip leftover chrome and pick [edge], got %v", browsers)
 	}
 }
 

@@ -112,8 +112,8 @@ func TestBuildStudioInfoPrefersGeneratedChineseMetadata(t *testing.T) {
 	}
 
 	cfg := types.NewDefaultConfig()
-	cfg.BilibiliConfig.UseOriginalTitle = true
-	cfg.BilibiliConfig.UseOriginalDesc = true
+	cfg.BilibiliConfig.UseOriginalTitle = false
+	cfg.BilibiliConfig.UseOriginalDesc = false
 
 	task := &UploadToBilibili{
 		BaseTask: base.BaseTask{
@@ -138,6 +138,17 @@ func TestBuildStudioInfoPrefersGeneratedChineseMetadata(t *testing.T) {
 	}
 	if studio.Tag != video.GeneratedTags {
 		t.Fatalf("studio tags = %q, want %q", studio.Tag, video.GeneratedTags)
+	}
+
+	// 开启 UseOriginalTitle/UseOriginalDesc 时应尊重配置，优先使用原标题与原简介
+	cfg.BilibiliConfig.UseOriginalTitle = true
+	cfg.BilibiliConfig.UseOriginalDesc = true
+	origStudio := task.buildStudioInfo(&bilibili.Video{Title: "part-1"}, "", map[string]interface{}{})
+	if origStudio.Title != video.Title {
+		t.Fatalf("orig studio title = %q, want original title %q", origStudio.Title, video.Title)
+	}
+	if !strings.Contains(origStudio.Desc, video.Description) {
+		t.Fatalf("orig studio desc = %q, want original description %q", origStudio.Desc, video.Description)
 	}
 }
 

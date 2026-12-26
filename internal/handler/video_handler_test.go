@@ -18,16 +18,18 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestRunningStatusIncludesQueuedAndSchedulerStatuses(t *testing.T) {
-	activeStatuses := []string{"001", "002", "200", "201", "300", "301"}
+func TestRunningStatusProtectsActiveExecutionStatuses(t *testing.T) {
+	activeStatuses := []string{"002", "201", "301"}
 	for _, status := range activeStatuses {
 		if !isRunningStatus(status) {
 			t.Fatalf("status %s is not protected from deletion", status)
 		}
 	}
 
-	if isRunningStatus("999") {
-		t.Fatal("failed status 999 should remain deletable")
+	for _, deletable := range []string{"001", "200", "299", "300", "399", "400", "999"} {
+		if isRunningStatus(deletable) {
+			t.Fatalf("status %s should not be treated as actively running", deletable)
+		}
 	}
 }
 

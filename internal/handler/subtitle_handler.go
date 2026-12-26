@@ -138,15 +138,18 @@ func (h *SubtitleHandler) saveVideoSubtitles(c *gin.Context) {
 	isExisting := false
 
 	if err == nil {
-		// 拒绝覆盖正在运行中的任务，避免并发修改目录与状态机
-		if !existingVideo.DeletedAt.Valid && (existingVideo.Status == "002" || existingVideo.Status == "201" || existingVideo.Status == "301") {
-			c.JSON(http.StatusConflict, gin.H{
-				"success": false,
-				"message": fmt.Sprintf("视频 %s 正在处理中（状态 %s），请等待完成后再提交", videoID, existingVideo.Status),
-			})
-			return
+		// 拒绝覆盖排队/处理/就绪/上传中/待传字幕状态的任务，避免并发修改目录与状态机或重复投稿
+		if !existingVideo.DeletedAt.Valid {
+			switch existingVideo.Status {
+			case "001", "002", "200", "201", "300", "301":
+				c.JSON(http.StatusConflict, gin.H{
+					"success": false,
+					"message": fmt.Sprintf("视频 %s 当前处于活跃或已就绪状态（%s），请勿重复提交", videoID, existingVideo.Status),
+				})
+				return
+			}
 		}
-		// 找到了记录（可能是已删除的），更新字段
+		// 找到了记录（失败态/终态或已软删除），清空旧步骤与历史投稿字段后重新排队
 		isExisting = true
 		wasDeleted := existingVideo.DeletedAt.Valid
 		existingVideo.URL = req.URL
@@ -157,6 +160,11 @@ func (h *SubtitleHandler) saveVideoSubtitles(c *gin.Context) {
 		existingVideo.PlaylistID = req.PlaylistID
 		existingVideo.Timestamp = req.Timestamp
 		existingVideo.SavedAt = req.SavedAt
+		existingVideo.BiliBVID = ""
+		existingVideo.BiliAID = 0
+		existingVideo.GeneratedTitle = ""
+		existingVideo.GeneratedDesc = ""
+		existingVideo.GeneratedTags = ""
 		existingVideo.Status = "001"               // 重置状态为待处理
 		existingVideo.DeletedAt = gorm.DeletedAt{} // 恢复记录（清除删除标记）
 
@@ -169,6 +177,8 @@ func (h *SubtitleHandler) saveVideoSubtitles(c *gin.Context) {
 			})
 			return
 		}
+		// 清理旧的任务步骤记录，确保重新从头初始化
+		_ = h.App.DB.Unscoped().Where("video_id = ?", videoID).Delete(&model.TaskStep{}).Error
 		savedVideo = &existingVideo
 
 		if wasDeleted {
@@ -207,18 +217,18 @@ func (h *SubtitleHandler) saveVideoSubtitles(c *gin.Context) {
 		return
 	}
 
-	// 若用户勾选了「跳过字幕直接准备」，写入单视频 upload_config.json 供任务链生效
-	if req.SkipSubtitles && h.App != nil && h.App.Config != nil && strings.TrimSpace(h.App.Config.FileUpDir) != "" {
+	// 写入或重置单视频 upload_config.json 中的 skip_subtitles / skip_subtitle_upload（重提时避免沿用旧标记）
+	if (req.SkipSubtitles || isExisting) && h.App != nil && h.App.Config != nil && strings.TrimSpace(h.App.Config.FileUpDir) != "" {
 		baseDir, absErr := filepath.Abs(h.App.Config.FileUpDir)
 		if absErr != nil {
 			baseDir = h.App.Config.FileUpDir
 		}
 		dateStr := savedVideo.CreatedAt.Format("2006-01-02")
 		videoDir := filepath.Join(baseDir, dateStr, savedVideo.VideoID)
-		skipTrue := true
+		skipVal := req.SkipSubtitles
 		if mergeErr := handlers.MergeVideoUploadConfigOverride(videoDir, func(cfg *handlers.VideoUploadConfigOverride) {
-			cfg.SkipSubtitles = &skipTrue
-			cfg.SkipSubtitleUpload = &skipTrue
+			cfg.SkipSubtitles = &skipVal
+			cfg.SkipSubtitleUpload = &skipVal
 		}); mergeErr != nil {
 			h.logWarnf("⚠️ 写入跳过字幕配置失败: %v", mergeErr)
 		}
@@ -277,26 +287,38 @@ func (h *SubtitleHandler) saveCookiesToFile(cookiesStr string) error {
 		return fmt.Errorf("收紧 cookies 目录权限失败: %w", err)
 	}
 
-	// 生成文件名（使用时间戳）
-	timestamp := time.Now().Format("20060102_150405")
-	filename := fmt.Sprintf("cookies_%s.txt", timestamp)
-	filepath := filepath.Join(cookiesDir, filename)
-
 	// 转换为 Netscape 格式
 	netscapeContent, err := h.convertToNetscapeFormat(cookiesStr)
 	if err != nil {
 		return fmt.Errorf("转换 Netscape 格式失败: %w", err)
 	}
 
-	// 写入文件
-	if err := os.WriteFile(filepath, []byte(netscapeContent), 0600); err != nil {
+	// 使用 CreateTemp 避免 1 秒粒度时间戳并发冲突，并先收紧权限再写入
+	timestamp := time.Now().Format("20060102_150405")
+	tmpFile, err := os.CreateTemp(cookiesDir, fmt.Sprintf("cookies_%s_*.txt", timestamp))
+	if err != nil {
+		return fmt.Errorf("创建 cookies 文件失败: %w", err)
+	}
+	cookiePath := tmpFile.Name()
+	if err := tmpFile.Chmod(0600); err != nil && runtime.GOOS != "windows" {
+		_ = tmpFile.Close()
+		_ = os.Remove(cookiePath)
+		return fmt.Errorf("设置 cookies 文件权限失败: %w", err)
+	}
+	if _, err := tmpFile.WriteString(netscapeContent); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(cookiePath)
 		return fmt.Errorf("写入文件失败: %w", err)
 	}
-	if err := secureCookiesPath(filepath, false); err != nil {
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(cookiePath)
+		return fmt.Errorf("关闭文件失败: %w", err)
+	}
+	if err := secureCookiesPath(cookiePath, false); err != nil {
 		return fmt.Errorf("收紧 cookies 文件权限失败: %w", err)
 	}
 
-	h.logInfof("📁 Cookies 文件已保存: %s", filepath)
+	h.logInfof("📁 Cookies 文件已保存: %s", cookiePath)
 
 	// 清理旧文件（保留最近 10 个）
 	h.cleanupOldCookiesFiles(cookiesDir, 10)

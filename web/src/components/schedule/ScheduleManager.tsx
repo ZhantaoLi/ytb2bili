@@ -35,13 +35,35 @@ export default function ScheduleManager({ onVideoSelect }: ScheduleManagerProps)
   const [executingTasks, setExecutingTasks] = useState<Set<string>>(new Set());
   const [videoPage, setVideoPage] = useState(1);
   const [subtitlePage, setSubtitlePage] = useState(1);
+  const [autoUploadEnabled, setAutoUploadEnabled] = useState<boolean>(false);
+  const [subtitleDelayMinutes, setSubtitleDelayMinutes] = useState<number>(60);
   const itemsPerPage = 10;
 
   useEffect(() => {
     fetchVideos();
+    fetchScheduleConfig();
     const interval = setInterval(fetchVideos, 30000);
     return () => clearInterval(interval);
   }, []);
+
+  const fetchScheduleConfig = async () => {
+    try {
+      const [autoRes, biliRes] = await Promise.all([
+        apiFetch('/config/auto-upload'),
+        apiFetch('/config/bilibili'),
+      ]);
+      const autoJson = await autoRes.json();
+      if ((autoJson.code === 200 || autoJson.code === 0) && typeof autoJson.data?.auto_upload === 'boolean') {
+        setAutoUploadEnabled(autoJson.data.auto_upload);
+      }
+      const biliJson = await biliRes.json();
+      if ((biliJson.code === 200 || biliJson.code === 0) && typeof biliJson.data?.subtitle_upload_delay_minutes === 'number') {
+        setSubtitleDelayMinutes(Math.max(0, biliJson.data.subtitle_upload_delay_minutes));
+      }
+    } catch {
+      // 保留默认值
+    }
+  };
 
   const fetchVideos = async () => {
     try {
@@ -60,27 +82,27 @@ export default function ScheduleManager({ onVideoSelect }: ScheduleManagerProps)
     }
   };
 
-  // 获取待上传视频的任务
+  // 获取待上传视频的任务（包含 200 准备就绪与 299 上传失败可重试）
   const getVideoUploadTasks = (): ScheduleTask[] => {
     return videos
-      .filter(v => v.status === '200') // 准备就绪的视频
+      .filter(v => v.status === '200' || v.status === '299')
       .map(v => ({
         id: v.id,
         video: v,
         type: 'video',
-        status: 'pending',
+        status: v.status === '299' ? 'failed' : 'pending',
       }));
   };
 
-  // 获取待上传字幕的任务
+  // 获取待上传字幕的任务（包含 300 待上传与 399 失败可重试）
   const getSubtitleUploadTasks = (): ScheduleTask[] => {
     return videos
-      .filter(v => v.status === '300') // 视频已上传，等待上传字幕
+      .filter(v => v.status === '300' || v.status === '399')
       .map(v => ({
         id: v.id,
         video: v,
         type: 'subtitle',
-        status: 'pending',
+        status: v.status === '399' ? 'failed' : 'pending',
       }));
   };
 
@@ -170,10 +192,24 @@ export default function ScheduleManager({ onVideoSelect }: ScheduleManagerProps)
         <div className="flex items-start space-x-3">
           <Clock className="w-5 h-5 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
           <div className="flex-1">
-            <h3 className="font-medium text-blue-900 dark:text-blue-100 mb-2">自动上传策略</h3>
+            <h3 className="font-medium text-blue-900 dark:text-blue-100 mb-2">
+              自动上传策略（当前：{autoUploadEnabled ? '已开启' : '已关闭，仅手动触发'}）
+            </h3>
             <div className="text-sm text-blue-800 dark:text-blue-200 space-y-1">
-              <p>• <strong>视频上传</strong>：每小时自动上传1个准备就绪的视频到Bilibili</p>
-              <p>• <strong>字幕上传</strong>：视频上传完成1小时后，自动上传对应的字幕文件</p>
+              <p>
+                • <strong>视频上传</strong>：
+                {autoUploadEnabled
+                  ? '每小时自动上传 1 个准备就绪的视频到 Bilibili'
+                  : '自动上传当前关闭，准备就绪的视频需点击下方「立即上传」手动触发'}
+              </p>
+              <p>
+                • <strong>字幕上传</strong>：
+                {autoUploadEnabled
+                  ? subtitleDelayMinutes === 0
+                    ? '视频上传完成后将尽快自动上传对应字幕文件'
+                    : `视频上传完成 ${subtitleDelayMinutes} 分钟后，自动上传对应字幕文件`
+                  : `自动上传关闭（当前配置延迟 ${subtitleDelayMinutes} 分钟），可随时手动触发`}
+              </p>
               <p>• <strong>手动触发</strong>：您可以随时点击下方的&quot;立即上传&quot;按钮手动触发上传任务</p>
             </div>
           </div>
@@ -268,7 +304,11 @@ export default function ScheduleManager({ onVideoSelect }: ScheduleManagerProps)
             <div className="p-12 text-center text-gray-500 dark:text-gray-400">
               <Upload className="w-12 h-12 mx-auto mb-3 text-gray-300 dark:text-gray-600" />
               <p>暂无待上传的字幕</p>
-              <p className="text-sm mt-1">视频上传完成1小时后，字幕任务将显示在这里</p>
+              <p className="text-sm mt-1">
+                {subtitleDelayMinutes === 0
+                  ? '视频上传完成后，待上传字幕任务将显示在这里'
+                  : `视频上传完成（配置延迟 ${subtitleDelayMinutes} 分钟）的待传字幕任务将显示在这里`}
+              </p>
             </div>
           ) : (
             <div className="divide-y divide-gray-200">

@@ -427,10 +427,14 @@ export default function SettingsPage() {
       if (catEnv.code === 200 && catEnv.data && Array.isArray(catEnv.data.typelist)) {
         setCategories(catEnv.data.typelist);
         setCategorySource(catEnv.data.source || '');
+      } else {
+        failed.push('B 站分区列表');
       }
       if (storageEnv.code === 200 && storageEnv.data) {
         setStoragePolicy(storageEnv.data.config);
         setStorageUsage(storageEnv.data.usage);
+      } else {
+        failed.push('存储与清理策略');
       }
       if (failed.length > 0) {
         showNotice('error', `部分配置加载失败：${failed.join('、')}`);

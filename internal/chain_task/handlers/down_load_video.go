@@ -54,8 +54,10 @@ func NewDownloadVideo(name string, app *core.AppServer, stateManager *manager.St
 // findYtDlp 查找系统中的 yt-dlp 可执行文件（仅检测，不自动下载）
 func (t *DownloadVideo) findYtDlp() (string, error) {
 	var installDir string
-	if t.App != nil && t.App.Config != nil && t.App.Config.YtDlpPath != "" {
+	if t.App != nil && t.App.Config != nil {
+		t.App.Config.RLock()
 		installDir = t.App.Config.YtDlpPath
+		t.App.Config.RUnlock()
 	}
 
 	path, err := utils.ResolveYtDlpBinary(t.App.Logger, installDir)
@@ -78,8 +80,10 @@ func normalizeExecutablePath(path string) string {
 func (t *DownloadVideo) findLatestCookiesFile() string {
 	var dataPath, configPath string
 	if t.App != nil && t.App.Config != nil {
+		t.App.Config.RLock()
 		dataPath = t.App.Config.DataPath
 		configPath = t.App.Config.Path
+		t.App.Config.RUnlock()
 	}
 
 	cookiesPath := utils.FindLatestCookiesFile(dataPath, configPath)
@@ -269,7 +273,7 @@ func (t *DownloadVideo) executeDownload(ytdlpPath, videoURL string, useProxy boo
 	for i, authAttempt := range authAttempts {
 		command := t.buildDownloadCommand(ytdlpPath, videoURL, useProxy, authAttempt)
 		t.App.Logger.Infof("🔐 下载认证方式: %s", authAttempt.label)
-		t.App.Logger.Infof("执行命令: %s", strings.Join(command, " "))
+		t.App.Logger.Infof("执行命令: %s", utils.RedactSensitiveLogText(strings.Join(command, " ")))
 		t.App.Logger.Infof("下载目录: %s", t.StateManager.CurrentDir)
 		t.App.Logger.Infof("视频URL: %s", videoURL)
 
@@ -286,8 +290,8 @@ func (t *DownloadVideo) executeDownload(ytdlpPath, videoURL string, useProxy boo
 		}
 		t.App.Logger.Errorf("❌ 视频下载失败: %v", err)
 
-		if isYouTubeAuthChallenge(stderrLines) && i+1 < len(authAttempts) {
-			t.App.Logger.Warn("⚠️ 当前 cookies 无法通过 YouTube 验证，自动切换到下一种认证方式重试")
+		if i+1 < len(authAttempts) && (isYouTubeAuthChallenge(stderrLines) || isBrowserCookieExtractionError(stderrLines)) {
+			t.App.Logger.Warn("⚠️ 当前认证/浏览器 cookies 不可用，自动切换到下一种认证方式重试")
 			continue
 		}
 
@@ -410,6 +414,7 @@ func runCommandWithTimeout(command []string, workDir string, timeout time.Durati
 
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Dir = workDir
+	configureProcessTreeKill(cmd)
 	if len(extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), extraEnv...)
 	}
@@ -463,31 +468,39 @@ func runCommandWithTimeout(command []string, workDir string, timeout time.Durati
 
 type executableLookPath = utils.ExecutableLookPath
 
+func isBrowserCookieExtractionError(stderrLines []string) bool {
+	joined := strings.ToLower(strings.Join(stderrLines, "\n"))
+	return strings.Contains(joined, "could not copy chrome cookie database") ||
+		strings.Contains(joined, "could not find") && strings.Contains(joined, "cookies database") ||
+		strings.Contains(joined, "failed to decrypt") && strings.Contains(joined, "dpapi") ||
+		strings.Contains(joined, "cookies-from-browser")
+}
+
 func (t *DownloadVideo) buildYtDlpAuthAttempts() ([]ytDlpAuthAttempt, func()) {
 	configuredFallback := "auto"
 	if t.App != nil && t.App.Config != nil {
 		configuredFallback = t.App.Config.GetCookieFallbackBrowser()
 	}
-	fallbackBrowser, hasFallback := utils.DetectAvailableCookieBrowser(configuredFallback)
+	fallbackBrowsers := utils.DetectAvailableCookieBrowsers(configuredFallback)
 
 	cookiesPath := t.findLatestCookiesFile()
 	if cookiesPath == "" {
-		if hasFallback {
-			t.App.Logger.Infof("🍪 未找到 cookies 文件，回退使用 %s 浏览器 cookies", fallbackBrowser)
+		if len(fallbackBrowsers) > 0 {
+			t.App.Logger.Infof("🍪 未找到 cookies 文件，回退使用浏览器 cookies: %s", strings.Join(fallbackBrowsers, " -> "))
 		} else {
 			t.App.Logger.Info("🍪 未找到 cookies 文件且当前主机无可用浏览器回退，使用无 cookies 直连")
 		}
-		return buildYtDlpAuthAttemptsFromCookiesWithBrowser("", fallbackBrowser), func() {}
+		return buildYtDlpAuthAttemptsFromCookiesWithBrowsers("", fallbackBrowsers), func() {}
 	}
 
 	usablePath, cleanup, format, err := utils.PrepareYtDlpCookiesFile(cookiesPath)
 	if err != nil {
-		if hasFallback {
-			t.App.Logger.Warnf("⚠️ cookies 文件不可用，已跳过并回退到 %s 浏览器 cookies: %v", fallbackBrowser, err)
+		if len(fallbackBrowsers) > 0 {
+			t.App.Logger.Warnf("⚠️ cookies 文件不可用，已跳过并回退到浏览器 cookies (%s): %v", strings.Join(fallbackBrowsers, " -> "), err)
 		} else {
 			t.App.Logger.Warnf("⚠️ cookies 文件不可用，已跳过并改用无 cookies 直连: %v", err)
 		}
-		return buildYtDlpAuthAttemptsFromCookiesWithBrowser("", fallbackBrowser), func() {}
+		return buildYtDlpAuthAttemptsFromCookiesWithBrowsers("", fallbackBrowsers), func() {}
 	}
 
 	if format == "header" {
@@ -495,7 +508,7 @@ func (t *DownloadVideo) buildYtDlpAuthAttempts() ([]ytDlpAuthAttempt, func()) {
 	} else {
 		t.App.Logger.Infof("🍪 使用 Cookies 文件: %s", usablePath)
 	}
-	return buildYtDlpAuthAttemptsFromCookiesWithBrowser(usablePath, fallbackBrowser), cleanup
+	return buildYtDlpAuthAttemptsFromCookiesWithBrowsers(usablePath, fallbackBrowsers), cleanup
 }
 
 func buildYtDlpAuthAttemptsFromCookies(cookiesPath string) []ytDlpAuthAttempt {
@@ -504,6 +517,14 @@ func buildYtDlpAuthAttemptsFromCookies(cookiesPath string) []ytDlpAuthAttempt {
 
 func buildYtDlpAuthAttemptsFromCookiesWithBrowser(cookiesPath, fallbackBrowser string) []ytDlpAuthAttempt {
 	fallbackBrowser = strings.TrimSpace(fallbackBrowser)
+	var browsers []string
+	if fallbackBrowser != "" {
+		browsers = []string{fallbackBrowser}
+	}
+	return buildYtDlpAuthAttemptsFromCookiesWithBrowsers(cookiesPath, browsers)
+}
+
+func buildYtDlpAuthAttemptsFromCookiesWithBrowsers(cookiesPath string, fallbackBrowsers []string) []ytDlpAuthAttempt {
 	var attempts []ytDlpAuthAttempt
 	if cookiesPath != "" {
 		attempts = append(attempts, ytDlpAuthAttempt{
@@ -511,10 +532,14 @@ func buildYtDlpAuthAttemptsFromCookiesWithBrowser(cookiesPath, fallbackBrowser s
 			args:  []string{"--cookies", cookiesPath},
 		})
 	}
-	if fallbackBrowser != "" {
+	for _, b := range fallbackBrowsers {
+		b = strings.TrimSpace(b)
+		if b == "" {
+			continue
+		}
 		attempts = append(attempts, ytDlpAuthAttempt{
-			label: fmt.Sprintf("%s 浏览器 cookies", fallbackBrowser),
-			args:  []string{"--cookies-from-browser", fallbackBrowser},
+			label: fmt.Sprintf("%s 浏览器 cookies", b),
+			args:  []string{"--cookies-from-browser", b},
 		})
 	}
 	if len(attempts) == 0 {

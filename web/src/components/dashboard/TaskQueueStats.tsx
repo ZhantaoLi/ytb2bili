@@ -16,6 +16,8 @@ interface Video {
   updated_at: string;
   task_steps?: TaskStep[];
   bili_bvid?: string;
+  skip_subtitle_upload?: boolean;
+  subtitle_step_status?: string;
 }
 
 interface TaskStep {
@@ -49,6 +51,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
   const [retryingVideoId, setRetryingVideoId] = useState<number | null>(null);
   const [uploadModalVideo, setUploadModalVideo] = useState<Video | null>(null);
   const [subtitleDelayMinutes, setSubtitleDelayMinutes] = useState<number>(60);
+  const [autoUploadEnabled, setAutoUploadEnabled] = useState<boolean>(false);
   const [uploadingSubtitleId, setUploadingSubtitleId] = useState<number | null>(null);
   const [mounted, setMounted] = useState(false);
   const itemsPerPage = 10;
@@ -61,8 +64,12 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
   const [confirmTarget, setConfirmTarget] = useState<Video | null>(null); // 待确认删除的任务
   const [isDeleting, setIsDeleting] = useState(false); // 删除请求进行中
 
-  // 与后端 runningStatuses 保持一致：001/002/200/201/300/301 均为活跃/受保护状态，禁止删除
-  const isRunningStatus = (status: string) => ['001', '002', '200', '201', '300', '301'].includes(status);
+  // 仅真正运行中的状态（002/201/301）以及开启自动上传且未跳过字幕的 300 禁止删除
+  const isVideoSubtitleSkipped = (video: Video) =>
+    Boolean(video.skip_subtitle_upload || video.subtitle_step_status === 'skipped');
+  const isDeleteProtected = (video: Video) =>
+    ['002', '201', '301'].includes(video.status) ||
+    (video.status === '300' && autoUploadEnabled && !isVideoSubtitleSkipped(video));
 
   // 删除核心：走 batch-delete，单条删除即 ids 只含一个。
   // 所见即所删——删哪条由前端按显式 ID 决定，后端只负责跳过运行中任务。
@@ -108,13 +115,20 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
 
   const fetchBilibiliDelay = async () => {
     try {
-      const res = await apiFetch('/config/bilibili');
-      const json = await res.json();
-      if ((json.code === 200 || json.code === 0) && typeof json.data?.subtitle_upload_delay_minutes === 'number') {
-        setSubtitleDelayMinutes(json.data.subtitle_upload_delay_minutes);
+      const [biliRes, autoRes] = await Promise.all([
+        apiFetch('/config/bilibili'),
+        apiFetch('/config/auto-upload'),
+      ]);
+      const biliJson = await biliRes.json();
+      if ((biliJson.code === 200 || biliJson.code === 0) && typeof biliJson.data?.subtitle_upload_delay_minutes === 'number') {
+        setSubtitleDelayMinutes(Math.max(0, biliJson.data.subtitle_upload_delay_minutes));
+      }
+      const autoJson = await autoRes.json();
+      if ((autoJson.code === 200 || autoJson.code === 0) && typeof autoJson.data?.auto_upload === 'boolean') {
+        setAutoUploadEnabled(autoJson.data.auto_upload);
       }
     } catch {
-      // 保留默认值 60
+      // 保留默认值
     }
   };
 
@@ -277,8 +291,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
     const statusMap: { [key: string]: { label: string; color: string; icon: any; category: TabType } } = {
       '001': { label: '待处理', color: 'bg-gray-100 text-gray-700 dark:text-gray-300', icon: Clock, category: 'processing' },
       '002': { label: '处理中', color: 'bg-blue-100 text-blue-700', icon: Play, category: 'processing' },
-      '200': { label: '准备就绪', color: 'bg-green-100 text-green-700', icon: CheckCircle, category: 'processing' },
-      '250': { label: '已准备（不上传）', color: 'bg-emerald-100 text-emerald-700', icon: CheckCircle, category: 'completed' },
+      '200': { label: '准备就绪', color: 'bg-green-100 text-green-700', icon: CheckCircle, category: 'uploading' },
       '201': { label: '上传视频中', color: 'bg-purple-100 text-purple-700', icon: Upload, category: 'uploading' },
       '299': { label: '上传失败', color: 'bg-red-100 text-red-700', icon: AlertCircle, category: 'failed' },
       '300': { label: '视频已上传', color: 'bg-cyan-100 text-cyan-700', icon: CheckCircle, category: 'uploaded' },
@@ -291,34 +304,39 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
   };
 
   // 获取当前阶段描述
-  const getStageDescription = (status: string) => {
-    const subDelayText =
-      subtitleDelayMinutes === 0
-        ? '视频已上传，将尽快自动上传字幕（也可手动立即上传）'
-        : `视频已上传，等待 ${subtitleDelayMinutes} 分钟后自动上传字幕（也可手动立即上传）`;
+  const getStageDescription = (video: Video) => {
+    const skippedSub = isVideoSubtitleSkipped(video);
+    const subDelayText = skippedSub
+      ? '视频已上传（已跳过字幕上传）'
+      : !autoUploadEnabled
+        ? '视频已上传，自动上传已关闭，可手动点击「立即上传字幕」'
+        : subtitleDelayMinutes === 0
+          ? '视频已上传，将尽快自动上传字幕（也可手动立即上传）'
+          : `视频已上传，等待 ${subtitleDelayMinutes} 分钟后自动上传字幕（也可手动立即上传）`;
     const stageMap: { [key: string]: string } = {
       '001': '等待开始处理',
       '002': '正在执行准备任务链（下载视频→生成字幕→翻译字幕→生成元数据）',
-      '200': '准备阶段完成，可编辑投稿信息后立即上传，或等待定时上传',
-      '250': '准备阶段完成，但按要求保留在本地，不进入自动上传队列',
+      '200': autoUploadEnabled
+        ? '准备阶段完成，可编辑投稿信息后立即上传，或等待定时上传'
+        : '准备阶段完成，自动上传已关闭，可编辑投稿信息后手动上传',
       '201': '正在上传视频到Bilibili',
       '299': '视频上传失败，可修改投稿信息后重试',
       '300': subDelayText,
       '301': '正在上传字幕到Bilibili',
-      '399': '字幕上传失败，可预览/替换字幕后重试',
+      '399': skippedSub ? '视频已上传（已跳过字幕上传）' : '字幕上传失败，可预览/替换字幕后重试',
       '400': '所有任务已完成',
       '999': '准备阶段失败，可重试或跳过可选字幕步骤继续',
     };
-    return stageMap[status] || '未知状态';
+    return stageMap[video.status] || '未知状态';
   };
 
   // 分类视频
   const categorizeVideos = () => {
     return {
-      processing: videos.filter(v => ['001', '002', '200'].includes(v.status)),
-      uploading: videos.filter(v => ['201', '301'].includes(v.status)),
+      processing: videos.filter(v => ['001', '002'].includes(v.status)),
+      uploading: videos.filter(v => ['200', '201', '301'].includes(v.status)),
       uploaded: videos.filter(v => v.status === '300'),
-      completed: videos.filter(v => ['250', '400'].includes(v.status)),
+      completed: videos.filter(v => v.status === '400'),
       failed: videos.filter(v => ['299', '399', '999'].includes(v.status)),
     };
   };
@@ -469,7 +487,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
                             )}
                           </div>
                           <p className="text-xs md:text-sm text-gray-600 dark:text-gray-400 mb-3 line-clamp-2">
-                            {getStageDescription(video.status)}
+                            {getStageDescription(video)}
                           </p>
                           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
                             <span className="truncate">视频ID: {video.video_id}</span>
@@ -478,7 +496,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
                           </div>
                         </div>
                         <div className="flex items-center justify-end space-x-2 sm:ml-4 flex-shrink-0">
-                          {['200', '250', '299'].includes(video.status) && (
+                          {['200', '299'].includes(video.status) && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -491,7 +509,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
                               <span>投稿设置 / 上传</span>
                             </button>
                           )}
-                          {['300', '399'].includes(video.status) && (
+                          {['300', '399'].includes(video.status) && !isVideoSubtitleSkipped(video) && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -527,11 +545,11 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (isRunningStatus(video.status)) return;
+                              if (isDeleteProtected(video)) return;
                               setConfirmTarget(video);
                             }}
-                            disabled={isRunningStatus(video.status) || isDeleting}
-                            title={isRunningStatus(video.status) ? '运行中任务不能删除' : '删除该任务及本地文件'}
+                            disabled={isDeleteProtected(video) || isDeleting}
+                            title={isDeleteProtected(video) ? '运行中或等待自动上传字幕的任务暂不能删除' : '删除该任务及本地文件'}
                             className="p-2 text-xs md:text-sm text-red-600 hover:bg-red-50 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -672,7 +690,7 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
         <div className="bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-zinc-800/80 p-4 shadow-sm dark:shadow-none">
           <div className="text-xs md:text-sm text-gray-600 dark:text-gray-400 mb-1">进行中</div>
           <div className="text-2xl font-bold text-blue-600">
-            {categories.processing.length + categories.uploading.length + categories.uploaded.length}
+            {categories.processing.length + categories.uploading.length}
           </div>
         </div>
         <div className="bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-zinc-800/80 p-4 shadow-sm dark:shadow-none">
@@ -811,7 +829,7 @@ const TaskStepDetail = ({
                 <div className="flex items-center space-x-2">
                   <span className="font-medium text-gray-700 dark:text-gray-300">{step.step_name}</span>
                   <span className={`text-xs px-2 py-0.5 rounded-full ${getStatusColor(step.status)}`}>
-                    {step.status}
+                    {({ pending: '等待中', running: '运行中', completed: '已完成', failed: '失败', skipped: '已跳过' } as Record<string, string>)[step.status] || step.status}
                   </span>
                 </div>
                 {step.error_msg && (
@@ -832,7 +850,7 @@ const TaskStepDetail = ({
                     <span>跳过并继续</span>
                   </button>
                 )}
-                {step.can_retry && (
+                {step.can_retry && (step.status === 'failed' || step.status === 'skipped') && (
                   <button
                     type="button"
                     onClick={() => onRetry(step.step_name)}

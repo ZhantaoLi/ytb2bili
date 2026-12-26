@@ -115,14 +115,18 @@ func ExtractVideoID(videoURL string) string {
 		fmt.Printf("URL 解析失败: %v\n", err)
 		return ""
 	}
+	scheme := strings.ToLower(parsedURL.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
 
-	host := strings.ToLower(parsedURL.Host)
-	if strings.Contains(host, "youtube.com") || strings.Contains(host, "youtu.be") {
+	host := parsedURL.Hostname()
+	if HostMatchesDomain(host, "youtube.com") || HostMatchesDomain(host, "youtu.be") {
 		videoId, _ := extractYoutTuBeVideoID(videoURL)
 		return videoId
-	} else if strings.Contains(host, "bilibili.com") || strings.Contains(host, "b23.tv") {
+	} else if HostMatchesDomain(host, "bilibili.com") || HostMatchesDomain(host, "b23.tv") {
 		return extractBiliVideoID(videoURL)
-	} else if strings.Contains(host, "douyin.com") || strings.Contains(host, "iesdouyin.com") {
+	} else if HostMatchesDomain(host, "douyin.com") || HostMatchesDomain(host, "iesdouyin.com") {
 		return extractDouyinVideoID(parsedURL)
 	}
 	return ""

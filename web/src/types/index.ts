@@ -14,13 +14,15 @@ export interface Video {
   status: VideoStatus;
   created_at: string;
   updated_at: string;
+  skip_subtitle_upload?: boolean;
+  subtitle_step_status?: string;
   subtitles?: Subtitle[];
   upload_result?: UploadResult;
 }
 
 export interface TaskStep {
   id: number;
-  video_id: string;
+  video_id?: string;
   step_name: string;
   step_order: number;
   status: TaskStepStatus;
@@ -29,9 +31,10 @@ export interface TaskStep {
   duration?: number; // 持续时间，毫秒
   error_msg?: string;
   result_data?: any;
+  skip_reason?: string;
   can_retry: boolean;
-  created_at: string;
-  updated_at: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface TaskProgress {
@@ -55,6 +58,8 @@ export interface VideoDetail {
   generated_desc?: string;
   generated_tags?: string;
   cover_image?: string;
+  skip_subtitle_upload?: boolean;
+  subtitle_step_status?: string;
   task_steps: TaskStep[];
   progress: TaskProgress;
   files: VideoFile[];
@@ -76,7 +81,17 @@ export interface VideoFilesResponse {
 
 export type TaskStepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
 
-export type VideoStatus = '001' | '002' | '200' | '250' | '999';
+export type VideoStatus =
+  | '001'
+  | '002'
+  | '200'
+  | '201'
+  | '299'
+  | '300'
+  | '301'
+  | '399'
+  | '400'
+  | '999';
 
 export interface Subtitle {
   id?: number;
@@ -128,13 +143,18 @@ export interface UploadValidation {
   };
 }
 
-// 状态映射
+// 状态映射（与后端状态机保持一致）
 export const VIDEO_STATUS_MAP = {
   '001': { label: '待处理', className: 'status-pending' },
   '002': { label: '处理中', className: 'status-processing' },
-  '200': { label: '已完成', className: 'status-completed' },
-  '250': { label: '已准备（不上传）', className: 'status-completed' },
-  '999': { label: '失败', className: 'status-failed' },
+  '200': { label: '准备就绪', className: 'status-completed' },
+  '201': { label: '上传视频中', className: 'status-processing' },
+  '299': { label: '视频上传失败', className: 'status-failed' },
+  '300': { label: '视频已上传', className: 'status-completed' },
+  '301': { label: '上传字幕中', className: 'status-processing' },
+  '399': { label: '字幕上传失败', className: 'status-failed' },
+  '400': { label: '全部完成', className: 'status-completed' },
+  '999': { label: '任务失败', className: 'status-failed' },
 } as const;
 
 export const TASK_STEP_STATUS_MAP = {
@@ -146,10 +166,13 @@ export const TASK_STEP_STATUS_MAP = {
 } as const;
 
 export const TASK_STEP_NAMES = {
-  'download_video': '下载视频',
-  'generate_subtitles': '生成字幕',
-  'translate_subtitles': '翻译字幕',
-  'generate_metadata': '生成元数据',
-  'upload_to_bilibili': '上传到B站',
-  'upload_subtitles': '上传字幕',
+  '下载视频': '下载视频',
+  '分离音频': '分离音频',
+  'B站必剪转录': 'B站必剪转录',
+  '生成字幕': '生成字幕',
+  '下载封面': '下载封面',
+  '翻译字幕': '翻译字幕',
+  '生成视频元数据': '生成视频元数据',
+  '上传到Bilibili': '上传到Bilibili',
+  '上传字幕到Bilibili': '上传字幕到Bilibili',
 } as const;

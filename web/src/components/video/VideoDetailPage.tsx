@@ -291,7 +291,7 @@ export default function VideoDetailPage({ videoId, onBack }: VideoDetailPageProp
 
             {/* 任务步骤 */}
             <TaskStepList
-              steps={video.task_steps}
+              steps={video.task_steps || []}
               onRetryStep={handleRetryStep}
               onSkipStep={handleSkipStep}
               isRetrying={refreshing}
@@ -323,12 +323,12 @@ export default function VideoDetailPage({ videoId, onBack }: VideoDetailPageProp
                 <div>
                   <div className="flex justify-between text-sm text-gray-600 mb-2">
                     <span>总体进度</span>
-                    <span>{video.progress.progress_percent}%</span>
+                    <span>{video.progress?.progress_percent ?? 0}%</span>
                   </div>
                   <div className="w-full bg-gray-200 rounded-full h-2">
                     <div
                       className="bg-blue-600 h-2 rounded-full transition-all duration-300"
-                      style={{ width: `${video.progress.progress_percent}%` }}
+                      style={{ width: `${video.progress?.progress_percent ?? 0}%` }}
                     ></div>
                   </div>
                 </div>
@@ -337,20 +337,20 @@ export default function VideoDetailPage({ videoId, onBack }: VideoDetailPageProp
                 <div className="grid grid-cols-2 gap-4 text-sm">
                   <div className="text-center p-3 bg-gray-50 rounded-lg">
                     <div className="text-2xl font-bold text-green-600">
-                      {video.progress.completed_steps}
+                      {video.progress?.completed_steps ?? 0}
                     </div>
                     <div className="text-gray-600">已完成</div>
                   </div>
                   <div className="text-center p-3 bg-gray-50 rounded-lg">
                     <div className="text-2xl font-bold text-red-600">
-                      {video.progress.failed_steps}
+                      {video.progress?.failed_steps ?? 0}
                     </div>
                     <div className="text-gray-600">失败</div>
                   </div>
                 </div>
 
                 {/* 当前步骤 */}
-                {video.progress.is_running && video.progress.current_step && (
+                {video.progress?.is_running && video.progress?.current_step && (
                   <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg">
                     <div className="flex items-center space-x-2">
                       <Clock className="w-4 h-4 text-blue-600" />

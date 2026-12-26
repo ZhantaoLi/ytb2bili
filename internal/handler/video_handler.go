@@ -2,14 +2,17 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/handlers"
 	"github.com/ZhantaoLi/ytb2bili/internal/core"
 	"github.com/ZhantaoLi/ytb2bili/internal/core/services"
 	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
@@ -95,27 +98,30 @@ type VideoListData struct {
 
 // VideoInfo 视频信息
 type VideoInfo struct {
-	ID             uint                     `json:"id"`
-	VideoID        string                   `json:"video_id"`
-	Title          string                   `json:"title"`
-	URL            string                   `json:"url"`
-	Status         string                   `json:"status"`
-	GeneratedTitle string                   `json:"generated_title"`
-	GeneratedDesc  string                   `json:"generated_desc"`
-	GeneratedTags  string                   `json:"generated_tags"`
-	BiliBVID       string                   `json:"bili_bvid"`
-	BiliAID        int64                    `json:"bili_aid"`
-	CreatedAt      string                   `json:"created_at"`
-	UpdatedAt      string                   `json:"updated_at"`
-	TaskSteps      []TaskStepInfo           `json:"task_steps,omitempty"`
-	Progress       map[string]interface{}   `json:"progress,omitempty"`
-	CoverImage     string                   `json:"cover_image,omitempty"`
-	MetaData       map[string]interface{}   `json:"meta_data,omitempty"`
-	Files          []map[string]interface{} `json:"files,omitempty"`
+	ID                 uint                     `json:"id"`
+	VideoID            string                   `json:"video_id"`
+	Title              string                   `json:"title"`
+	URL                string                   `json:"url"`
+	Status             string                   `json:"status"`
+	GeneratedTitle     string                   `json:"generated_title"`
+	GeneratedDesc      string                   `json:"generated_desc"`
+	GeneratedTags      string                   `json:"generated_tags"`
+	BiliBVID           string                   `json:"bili_bvid"`
+	BiliAID            int64                    `json:"bili_aid"`
+	SkipSubtitleUpload bool                     `json:"skip_subtitle_upload"`
+	SubtitleStepStatus string                   `json:"subtitle_step_status,omitempty"`
+	CreatedAt          string                   `json:"created_at"`
+	UpdatedAt          string                   `json:"updated_at"`
+	TaskSteps          []TaskStepInfo           `json:"task_steps,omitempty"`
+	Progress           map[string]interface{}   `json:"progress,omitempty"`
+	CoverImage         string                   `json:"cover_image,omitempty"`
+	MetaData           map[string]interface{}   `json:"meta_data,omitempty"`
+	Files              []map[string]interface{} `json:"files,omitempty"`
 }
 
 // TaskStepInfo 任务步骤信息
 type TaskStepInfo struct {
+	ID         uint   `json:"id"`
 	StepName   string `json:"step_name"`
 	StepOrder  int    `json:"step_order"`
 	Status     string `json:"status"`
@@ -160,22 +166,32 @@ func (h *VideoHandler) getVideoList(c *gin.Context) {
 		return
 	}
 
-	// 转换为响应格式
-	var videos []VideoInfo
-	for _, sv := range savedVideos {
+	// 转换为响应格式（确保空列表序列化为 [] 而非 null）
+	videos := make([]VideoInfo, 0, len(savedVideos))
+	for i := range savedVideos {
+		sv := savedVideos[i]
+		subStatus := ""
+		if h.TaskStepService != nil {
+			if st, stepErr := h.TaskStepService.GetTaskStepByName(sv.VideoID, "上传字幕到Bilibili"); stepErr == nil && st != nil {
+				subStatus = st.Status
+			}
+		}
+		skipSub := subStatus == model.TaskStepStatusSkipped || h.isVideoSubtitleSkipped(&sv)
 		videos = append(videos, VideoInfo{
-			ID:             sv.ID,
-			VideoID:        sv.VideoID,
-			Title:          sv.Title,
-			URL:            sv.URL,
-			Status:         sv.Status,
-			GeneratedTitle: sv.GeneratedTitle,
-			GeneratedDesc:  sv.GeneratedDesc,
-			GeneratedTags:  sv.GeneratedTags,
-			BiliBVID:       sv.BiliBVID,
-			BiliAID:        sv.BiliAID,
-			CreatedAt:      sv.CreatedAt.Format("2006-01-02 15:04:05"),
-			UpdatedAt:      sv.UpdatedAt.Format("2006-01-02 15:04:05"),
+			ID:                 sv.ID,
+			VideoID:            sv.VideoID,
+			Title:              sv.Title,
+			URL:                sv.URL,
+			Status:             sv.Status,
+			GeneratedTitle:     sv.GeneratedTitle,
+			GeneratedDesc:      sv.GeneratedDesc,
+			GeneratedTags:      sv.GeneratedTags,
+			BiliBVID:           sv.BiliBVID,
+			BiliAID:            sv.BiliAID,
+			SkipSubtitleUpload: skipSub,
+			SubtitleStepStatus: subStatus,
+			CreatedAt:          sv.CreatedAt.Format("2006-01-02 15:04:05"),
+			UpdatedAt:          sv.UpdatedAt.Format("2006-01-02 15:04:05"),
 		})
 	}
 
@@ -223,9 +239,14 @@ func (h *VideoHandler) getVideoDetail(c *gin.Context) {
 	}
 
 	// 转换任务步骤格式
-	var taskStepInfos []TaskStepInfo
+	taskStepInfos := make([]TaskStepInfo, 0, len(taskSteps))
+	subStepStatus := ""
 	for _, step := range taskSteps {
+		if step.StepName == "上传字幕到Bilibili" {
+			subStepStatus = step.Status
+		}
 		stepInfo := TaskStepInfo{
+			ID:         step.ID,
 			StepName:   step.StepName,
 			StepOrder:  step.StepOrder,
 			Status:     step.Status,
@@ -261,15 +282,17 @@ func (h *VideoHandler) getVideoDetail(c *gin.Context) {
 	files := h.listVideoFiles(videoDir)
 
 	videoInfo := VideoInfo{
-		ID:             savedVideo.ID,
-		VideoID:        savedVideo.VideoID,
-		Title:          savedVideo.Title,
-		URL:            savedVideo.URL,
-		Status:         savedVideo.Status,
-		GeneratedTitle: savedVideo.GeneratedTitle,
-		GeneratedDesc:  savedVideo.GeneratedDesc,
-		GeneratedTags:  savedVideo.GeneratedTags,
-		BiliBVID:       savedVideo.BiliBVID,
+		ID:                 savedVideo.ID,
+		VideoID:            savedVideo.VideoID,
+		Title:              savedVideo.Title,
+		URL:                savedVideo.URL,
+		Status:             savedVideo.Status,
+		GeneratedTitle:     savedVideo.GeneratedTitle,
+		GeneratedDesc:      savedVideo.GeneratedDesc,
+		GeneratedTags:      savedVideo.GeneratedTags,
+		BiliBVID:           savedVideo.BiliBVID,
+		SkipSubtitleUpload: subStepStatus == model.TaskStepStatusSkipped || h.isVideoSubtitleSkipped(savedVideo),
+		SubtitleStepStatus: subStepStatus,
 		BiliAID:        savedVideo.BiliAID,
 		CreatedAt:      savedVideo.CreatedAt.Format("2006-01-02 15:04:05"),
 		UpdatedAt:      savedVideo.UpdatedAt.Format("2006-01-02 15:04:05"),
@@ -307,6 +330,62 @@ func (h *VideoHandler) retryTaskStep(c *gin.Context) {
 		c.JSON(http.StatusNotFound, VideoListResponse{
 			Code:    404,
 			Message: "视频不存在",
+		})
+		return
+	}
+
+	if isActiveExecutionStatus(savedVideo.Status) {
+		c.JSON(http.StatusBadRequest, VideoListResponse{
+			Code:    400,
+			Message: fmt.Sprintf("当前状态 %s 正在执行中，请等待完成后再重试步骤", savedVideo.Status),
+		})
+		return
+	}
+
+	useBcut := h.App != nil && h.App.Config != nil && h.App.Config.GetWhisperConfig().Enabled
+	if (useBcut && stepName == "生成字幕") || (!useBcut && stepName == "B站必剪转录") {
+		c.JSON(http.StatusBadRequest, VideoListResponse{
+			Code:    400,
+			Message: fmt.Sprintf("步骤「%s」属于当前未启用的字幕分支，无法单独重试", stepName),
+		})
+		return
+	}
+
+	autoUpload := h.App != nil && h.App.Config != nil && h.App.Config.IsAutoUpload()
+	if stepName == "上传到Bilibili" {
+		if savedVideo.Status != "200" && savedVideo.Status != "299" {
+			c.JSON(http.StatusBadRequest, VideoListResponse{
+				Code:    400,
+				Message: fmt.Sprintf("当前状态 %s 不允许重试视频上传，仅 200/299 状态允许上传", savedVideo.Status),
+			})
+			return
+		}
+		if !autoUpload {
+			c.JSON(http.StatusBadRequest, VideoListResponse{
+				Code:    400,
+				Message: "自动上传已关闭，请使用界面上的「立即上传」按钮手动上传视频",
+			})
+			return
+		}
+	} else if stepName == "上传字幕到Bilibili" {
+		if (savedVideo.Status != "300" && savedVideo.Status != "399") || strings.TrimSpace(savedVideo.BiliBVID) == "" {
+			c.JSON(http.StatusBadRequest, VideoListResponse{
+				Code:    400,
+				Message: fmt.Sprintf("当前状态 %s（BVID=%q）不允许重试字幕上传，仅已上传视频(300/399)允许上传字幕", savedVideo.Status, savedVideo.BiliBVID),
+			})
+			return
+		}
+		if !autoUpload {
+			c.JSON(http.StatusBadRequest, VideoListResponse{
+				Code:    400,
+				Message: "自动上传已关闭，请使用界面上的「立即上传字幕」按钮手动上传字幕",
+			})
+			return
+		}
+	} else if savedVideo.Status == "300" || savedVideo.Status == "399" || savedVideo.Status == "400" {
+		c.JSON(http.StatusBadRequest, VideoListResponse{
+			Code:    400,
+			Message: fmt.Sprintf("视频已上传完成（状态 %s），不允许重试准备阶段步骤「%s」", savedVideo.Status, stepName),
 		})
 		return
 	}
@@ -381,10 +460,10 @@ func (h *VideoHandler) retryVideo(c *gin.Context) {
 		return
 	}
 
-	if isRunningStatus(savedVideo.Status) {
+	if savedVideo.Status != "999" && savedVideo.Status != "299" && savedVideo.Status != "399" {
 		c.JSON(http.StatusBadRequest, VideoListResponse{
 			Code:    400,
-			Message: fmt.Sprintf("当前状态 %s 为运行中或待调度状态，无需重试", savedVideo.Status),
+			Message: fmt.Sprintf("当前状态 %s 不需要重试（仅失败态 999/299/399 支持重试）", savedVideo.Status),
 		})
 		return
 	}
@@ -448,21 +527,53 @@ func (h *VideoHandler) retryVideo(c *gin.Context) {
 	})
 }
 
-// runningStatuses 运行中状态：有后台进程（任务链 cron / 上传协程）正在读写该任务的
-// 目录或数据库行。此时删除会撞上正在写的文件、或让协程写入已不存在的记录，因此一律拒删。
-// 001/002/200/201/300/301 均为队列或调度活跃态，统一受删除保护
-var runningStatuses = map[string]struct{}{
-	"001": {},
+// activeExecutionStatuses 真正有后台协程正在读写目录或 DB 的运行态（严格禁删、禁重试）
+var activeExecutionStatuses = map[string]struct{}{
 	"002": {},
-	"200": {},
 	"201": {},
-	"300": {},
 	"301": {},
 }
 
-func isRunningStatus(status string) bool {
-	_, ok := runningStatuses[status]
+func isActiveExecutionStatus(status string) bool {
+	_, ok := activeExecutionStatuses[status]
 	return ok
+}
+
+// isRunningStatus 判断视频是否处于运行中状态（002/201/301）。
+func isRunningStatus(status string) bool {
+	return isActiveExecutionStatus(status)
+}
+
+func (h *VideoHandler) isVideoSubtitleSkipped(savedVideo *model.SavedVideo) bool {
+	if savedVideo == nil {
+		return false
+	}
+	if h.TaskStepService != nil {
+		if step, err := h.TaskStepService.GetTaskStepByName(savedVideo.VideoID, "上传字幕到Bilibili"); err == nil && step != nil && step.Status == model.TaskStepStatusSkipped {
+			return true
+		}
+	}
+	videoDir := h.getVideoDirectory(savedVideo.VideoID)
+	if videoDir != "" {
+		if override, err := handlers.LoadVideoUploadConfigOverride(videoDir); err == nil && override != nil && override.SkipSubtitleUpload != nil && *override.SkipSubtitleUpload {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *VideoHandler) isDeletableVideo(savedVideo *model.SavedVideo) (bool, string) {
+	if savedVideo == nil {
+		return false, "视频不存在"
+	}
+	if isActiveExecutionStatus(savedVideo.Status) {
+		return false, fmt.Sprintf("当前状态 %s 正在执行中，请等待任务完成或失败后再删除", savedVideo.Status)
+	}
+	autoUpload := h.App != nil && h.App.Config != nil && h.App.Config.IsAutoUpload()
+	if savedVideo.Status == "300" && autoUpload && !h.isVideoSubtitleSkipped(savedVideo) {
+		return false, "当前状态 300 正在等待自动上传字幕；可先跳过字幕上传或关闭自动上传后再删除"
+	}
+	return true, ""
 }
 
 // deleteOutcome 单条删除结果，用于按 ID 如实回报每条任务的删除情况
@@ -483,12 +594,12 @@ type skipOutcome struct {
 // hardDeleteOne 物理删除一个任务的全部痕迹：DB 记录（事务内，步骤+视频一起删）+ 本地媒体目录。
 // DB 删除失败直接返回错误（视为删除失败）；文件删除失败不回滚 DB，只如实记入 note，
 // 因为删除的核心目的是清掉占空间的本地视频，文件没删掉用户必须知道。
-func (h *VideoHandler) hardDeleteOne(v *model.SavedVideo) deleteOutcome {
+func (h *VideoHandler) hardDeleteOne(v *model.SavedVideo) (deleteOutcome, error) {
 	outcome := deleteOutcome{ID: v.ID, VideoID: v.VideoID}
 
 	if err := h.SavedVideoService.HardDeleteWithSteps(v.ID, v.VideoID); err != nil {
 		outcome.Note = fmt.Sprintf("数据库删除失败: %v", err)
-		return outcome
+		return outcome, err
 	}
 
 	removed, err := h.removeVideoFiles(v.VideoID)
@@ -500,7 +611,7 @@ func (h *VideoHandler) hardDeleteOne(v *model.SavedVideo) deleteOutcome {
 	default:
 		outcome.Note = "数据库已删除，未发现本地媒体目录"
 	}
-	return outcome
+	return outcome, nil
 }
 
 // deleteVideo 硬删除单条视频（供视频详情页 DELETE /videos/:id 使用）
@@ -520,17 +631,21 @@ func (h *VideoHandler) deleteVideo(c *gin.Context) {
 		return
 	}
 
-	if isRunningStatus(savedVideo.Status) {
+	if ok, reason := h.isDeletableVideo(savedVideo); !ok {
 		c.JSON(http.StatusBadRequest, VideoListResponse{
 			Code:    400,
-			Message: fmt.Sprintf("当前状态 %s 为运行中，请等待任务完成或失败后再删除", savedVideo.Status),
+			Message: reason,
 		})
 		return
 	}
 
 	h.App.Logger.Infof("🗑️ 硬删除视频: %s (ID: %d)", savedVideo.VideoID, savedVideo.ID)
-	outcome := h.hardDeleteOne(savedVideo)
-	if outcome.Note != "" && !outcome.FilesRemoved && strings.HasPrefix(outcome.Note, "数据库删除失败") {
+	outcome, delErr := h.hardDeleteOne(savedVideo)
+	if delErr != nil {
+		if errors.Is(delErr, services.ErrVideoRunning) {
+			c.JSON(http.StatusConflict, VideoListResponse{Code: 409, Message: "任务当前正在运行中，无法删除"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, VideoListResponse{Code: 500, Message: outcome.Note})
 		return
 	}
@@ -576,12 +691,17 @@ func (h *VideoHandler) batchDeleteVideos(c *gin.Context) {
 
 	for i := range videos {
 		v := videos[i]
-		if isRunningStatus(v.Status) {
-			skipped = append(skipped, skipOutcome{ID: v.ID, VideoID: v.VideoID, Status: v.Status, Reason: "任务运行中，已跳过"})
+		if ok, reason := h.isDeletableVideo(&v); !ok {
+			skipped = append(skipped, skipOutcome{ID: v.ID, VideoID: v.VideoID, Status: v.Status, Reason: reason})
 			continue
 		}
 		h.App.Logger.Infof("🗑️ 批量删除: %s (ID: %d)", v.VideoID, v.ID)
-		deleted = append(deleted, h.hardDeleteOne(&v))
+		outcome, delErr := h.hardDeleteOne(&v)
+		if errors.Is(delErr, services.ErrVideoRunning) {
+			skipped = append(skipped, skipOutcome{ID: v.ID, VideoID: v.VideoID, Status: v.Status, Reason: "任务运行中，已跳过"})
+			continue
+		}
+		deleted = append(deleted, outcome)
 	}
 
 	h.App.Logger.Infof("✅ 批量删除完成: 成功 %d 条, 跳过 %d 条", len(deleted), len(skipped))
@@ -673,6 +793,9 @@ func (h *VideoHandler) getVideoFiles(c *gin.Context) {
 // getVideoMetaData 获取视频元数据
 func (h *VideoHandler) getVideoMetaData(videoID string) map[string]interface{} {
 	videoDir := h.getVideoDirectory(videoID)
+	if videoDir == "" {
+		return nil
+	}
 	metaPath := filepath.Join(videoDir, "meta.json")
 
 	if _, err := os.Stat(metaPath); os.IsNotExist(err) {
@@ -697,6 +820,9 @@ func (h *VideoHandler) getVideoMetaData(videoID string) map[string]interface{} {
 // getVideoCoverImage 获取视频封面图片路径
 func (h *VideoHandler) getVideoCoverImage(videoID string) string {
 	videoDir := h.getVideoDirectory(videoID)
+	if videoDir == "" {
+		return ""
+	}
 	candidates := []string{
 		"cover.jpg",
 		"cover.jpeg",
@@ -752,12 +878,15 @@ func (h *VideoHandler) getVideoDirectory(videoID string) string {
 		}
 	}
 
-	return pattern
+	return ""
 }
 
 // listVideoFiles 列出视频目录中的所有文件
 func (h *VideoHandler) listVideoFiles(dirPattern string) []map[string]interface{} {
-	var files []map[string]interface{}
+	files := make([]map[string]interface{}, 0)
+	if strings.TrimSpace(dirPattern) == "" {
+		return files
+	}
 
 	// 使用glob匹配目录
 	matches, err := filepath.Glob(dirPattern)
@@ -845,13 +974,23 @@ func (h *VideoHandler) serveVideoFile(c *gin.Context) {
 }
 
 func (h *VideoHandler) fileDownloadPath(videoID, filename string) string {
-	return fmt.Sprintf("/api/v1/videos/%s/files/%s", videoID, filename)
+	return fmt.Sprintf("/api/v1/videos/%s/files/%s", url.PathEscape(videoID), url.PathEscape(filename))
+}
+
+func hasControlRune(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func isSafeVideoID(videoID string) bool {
 	return videoID != "" &&
 		videoID == filepath.Base(videoID) &&
-		!strings.ContainsAny(videoID, `/\*?[]`) &&
+		!strings.ContainsAny(videoID, `/\*?[]:`) &&
+		!hasControlRune(videoID) &&
 		videoID != "." &&
 		videoID != ".."
 }
@@ -859,8 +998,8 @@ func isSafeVideoID(videoID string) bool {
 func isSafeVideoFilename(filename string) bool {
 	return filename != "" &&
 		filename == filepath.Base(filename) &&
-		!strings.Contains(filename, "/") &&
-		!strings.Contains(filename, "\\") &&
+		!strings.ContainsAny(filename, `/\:`) &&
+		!hasControlRune(filename) &&
 		filename != "." &&
 		filename != ".."
 }
@@ -981,13 +1120,13 @@ func (h *VideoHandler) manualUploadVideo(c *gin.Context) {
 			// 上传失败，更新状态为 299
 			h.SavedVideoService.UpdateStatus(savedVideo.ID, "299")
 		} else {
-			// ExecuteManualUpload 在跳过字幕时已直接将状态推进为 400，切勿无条件覆盖回 300
+			// ExecuteManualUpload 已将状态原子推进为 300 或 400，仅在仍停留在 201 时兜底推进为 300
 			latest, getErr := h.SavedVideoService.GetByID(savedVideo.ID)
-			if getErr != nil || latest == nil || latest.Status != "400" {
+			if getErr == nil && latest != nil && latest.Status == "201" {
 				h.SavedVideoService.UpdateStatus(savedVideo.ID, "300")
 				h.App.Logger.Infof("✅ 手动上传视频成功: %s (status=300)", savedVideo.VideoID)
-			} else {
-				h.App.Logger.Infof("✅ 手动上传视频成功并已完成（已跳过字幕）: %s (status=400)", savedVideo.VideoID)
+			} else if getErr == nil && latest != nil {
+				h.App.Logger.Infof("✅ 手动上传视频成功: %s (status=%s)", savedVideo.VideoID, latest.Status)
 			}
 		}
 	}()

@@ -104,17 +104,25 @@ func (bt *BaiduTranslator) Translate(ctx context.Context, req *TranslationReques
 	params.Set("salt", salt)
 	params.Set("sign", sign)
 
-	// 发起请求
-	resp, err := bt.client.PostForm(bt.endpoint, params)
+	// 发起请求（透传 ctx，校验状态码并限制响应大小）
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, bt.endpoint, strings.NewReader(params.Encode()))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %v", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := bt.client.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %v", err)
 	}
 	defer resp.Body.Close()
 
 	// 读取响应
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %v", err)
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("baidu API HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	// 解析响应
@@ -240,8 +248,14 @@ func (bt *BaiduTranslator) batchTranslateIndividually(ctx context.Context, req *
 		results[i] = result
 		totalChars += len(text)
 
-		// 添加小延迟避免频率限制
-		time.Sleep(100 * time.Millisecond)
+		// 添加小延迟避免频率限制（响应 ctx 取消）
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
 	}
 
 	duration := time.Since(startTime)

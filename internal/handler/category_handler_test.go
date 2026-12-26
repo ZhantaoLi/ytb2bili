@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/ZhantaoLi/ytb2bili/internal/core"
 	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
+	"github.com/ZhantaoLi/ytb2bili/internal/storage"
 	pkgservices "github.com/ZhantaoLi/ytb2bili/pkg/services"
 	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
 	"github.com/difyz9/bilibili-go-sdk/bilibili"
@@ -18,11 +20,14 @@ import (
 )
 
 func TestCategoryListFallsBackToBuiltinWithoutCookies(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	app := core.NewServer(types.NewDefaultConfig(), zap.NewNop().Sugar())
 	app.Init(nil)
 
 	h := NewCategoryHandler(app, nil)
+	h.loginStore = storage.NewLoginStore(filepath.Join(home, "login.json"))
 	h.RegisterRoutes(app)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/category/list", nil)
@@ -63,7 +68,9 @@ func TestCategoryListFallsBackToBuiltinWithoutCookies(t *testing.T) {
 }
 
 func TestCategoryListUsesBoundAccountCookiesWithCacheAndRefresh(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("YTB2BILI_ACCOUNT_ENCRYPTION_KEY", "1234567890123456")
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -91,6 +98,7 @@ func TestCategoryListUsesBoundAccountCookiesWithCacheAndRefresh(t *testing.T) {
 
 	fetchCalls := 0
 	h := NewCategoryHandler(app, acctSvc)
+	h.loginStore = storage.NewLoginStore(filepath.Join(home, "login.json"))
 	h.fetchCategories = func(cookies string) ([]bilibili.PartitionType, error) {
 		fetchCalls++
 		if cookies != "SESSDATA=secret_sess; bili_jct=csrf" {

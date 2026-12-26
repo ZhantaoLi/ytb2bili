@@ -10,17 +10,21 @@ import (
 	"github.com/ZhantaoLi/ytb2bili/internal/core/models"
 	"github.com/ZhantaoLi/ytb2bili/internal/storage"
 	"github.com/ZhantaoLi/ytb2bili/pkg/auth"
+	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
 	"github.com/difyz9/bilibili-go-sdk/bilibili"
 	"github.com/google/uuid"
 	"image/color"
 	"image/png"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/skip2/go-qrcode"
@@ -42,10 +46,34 @@ type AuthHandler struct {
 }
 
 const (
-	adminLoginMaxFailures = 10
-	adminLoginWindow      = 5 * time.Minute
-	adminLoginBlockFor    = 5 * time.Minute
+	adminLoginMaxFailures    = 10
+	adminLoginWindow         = 5 * time.Minute
+	adminLoginBlockFor       = 5 * time.Minute
+	adminLoginMaxBuckets     = 4096
+	adminLoginSweepThreshold = 512
 )
+
+var validBiliAuthCodeRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+func (h *AuthHandler) sweepExpiredLoginBucketsLocked(now time.Time) {
+	if len(h.loginRateState) < adminLoginSweepThreshold {
+		return
+	}
+	for k, b := range h.loginRateState {
+		if (!b.blockedUntil.IsZero() && now.After(b.blockedUntil) && now.Sub(b.windowStart) > adminLoginWindow*2) ||
+			(b.blockedUntil.IsZero() && now.Sub(b.windowStart) > adminLoginWindow*2) {
+			delete(h.loginRateState, k)
+		}
+	}
+	if len(h.loginRateState) >= adminLoginMaxBuckets {
+		for k := range h.loginRateState {
+			delete(h.loginRateState, k)
+			if len(h.loginRateState) < adminLoginMaxBuckets/2 {
+				break
+			}
+		}
+	}
+}
 
 func (h *AuthHandler) checkAdminLoginBlocked(ip string) (bool, time.Duration) {
 	if ip == "" {
@@ -57,6 +85,7 @@ func (h *AuthHandler) checkAdminLoginBlocked(ip string) (bool, time.Duration) {
 	if h.loginRateState == nil {
 		return false, 0
 	}
+	h.sweepExpiredLoginBucketsLocked(now)
 	b, ok := h.loginRateState[ip]
 	if !ok {
 		return false, 0
@@ -80,6 +109,7 @@ func (h *AuthHandler) recordAdminLoginFailure(ip string) {
 	if h.loginRateState == nil {
 		h.loginRateState = make(map[string]*loginFailureBucket)
 	}
+	h.sweepExpiredLoginBucketsLocked(now)
 	b, ok := h.loginRateState[ip]
 	if !ok {
 		b = &loginFailureBucket{windowStart: now}
@@ -162,29 +192,7 @@ func loadOrCreateJWTSecret(dataPath string) (string, error) {
 	}
 	secret := base64.StdEncoding.EncodeToString(raw)
 
-	tmpFile, err := os.CreateTemp(secretsDir, "jwt_secret-*.tmp")
-	if err != nil {
-		return "", err
-	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmpFile.WriteString(secret + "\n"); err != nil {
-		_ = tmpFile.Close()
-		return "", err
-	}
-	if err := tmpFile.Close(); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(tmpPath, 0600); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmpPath, keyPath); err != nil {
+	if err := utils.WriteSecretFileAtomic(keyPath, []byte(secret+"\n")); err != nil {
 		// Concurrent writer race: re-read if another caller created it first
 		if data, readErr := os.ReadFile(keyPath); readErr == nil {
 			if existing := strings.TrimSpace(string(data)); existing != "" {
@@ -193,7 +201,6 @@ func loadOrCreateJWTSecret(dataPath string) (string, error) {
 		}
 		return "", err
 	}
-	cleanup = false
 	return secret, nil
 }
 
@@ -385,7 +392,7 @@ func (h *AuthHandler) adminSetup(c *gin.Context) {
 		})
 		return
 	}
-	if len(password) < 12 {
+	if utf8.RuneCountInString(password) < 12 {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
 			"message": "Password must be at least 12 characters",
@@ -752,13 +759,8 @@ func (h *AuthHandler) getQRCode(c *gin.Context) {
 		return
 	}
 
-	// 构造完整的二维码URL
-	scheme := "http"
-	if c.Request.TLS != nil {
-		scheme = "https"
-	}
-	host := c.Request.Host
-	fullQRCodeURL := fmt.Sprintf("%s://%s/api/v1/auth/qrcode/image/%s", scheme, host, qrResp.Data.AuthCode)
+	// 返回安全的站内相对路径，避免 Host 头注入
+	fullQRCodeURL := fmt.Sprintf("/api/v1/auth/qrcode/image/%s", url.PathEscape(qrResp.Data.AuthCode))
 
 	c.JSON(http.StatusOK, APIResponse{
 		Code:    200,
@@ -772,17 +774,17 @@ func (h *AuthHandler) getQRCode(c *gin.Context) {
 
 // getQRCodeImage 生成二维码图片
 func (h *AuthHandler) getQRCodeImage(c *gin.Context) {
-	authCode := c.Param("authCode")
-	if authCode == "" {
+	authCode := strings.TrimSpace(c.Param("authCode"))
+	if !validBiliAuthCodeRe.MatchString(authCode) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code":    400,
-			"message": "Auth code is required",
+			"message": "Invalid auth code",
 		})
 		return
 	}
 
 	// 构造B站二维码URL
-	qrURL := fmt.Sprintf("https://passport.bilibili.com/x/passport-tv-login/h5/qrcode/auth?auth_code=%s", authCode)
+	qrURL := fmt.Sprintf("https://passport.bilibili.com/x/passport-tv-login/h5/qrcode/auth?auth_code=%s", url.QueryEscape(authCode))
 
 	// 生成二维码图片
 	qrCode, err := qrcode.New(qrURL, qrcode.Medium)
@@ -993,7 +995,10 @@ func (h *AuthHandler) checkLoginStatus(c *gin.Context) {
 			}
 		} else {
 			// 没有缓存的用户信息，从API获取
-			loginInfo, _ := store.Load()
+			loginInfo, loadErr := store.Load()
+			if loadErr != nil {
+				log.Printf("Warning: Failed to load login info: %v", loadErr)
+			}
 			if loginInfo != nil {
 				client := bilibili.NewClient()
 
@@ -1036,9 +1041,13 @@ func (h *AuthHandler) checkLoginStatus(c *gin.Context) {
 
 				// 保存更新后的信息（包括用户信息）
 				if userBasicInfo != nil {
-					store.SaveWithUserInfo(loginInfo, userBasicInfo)
+					if saveErr := store.SaveWithUserInfo(loginInfo, userBasicInfo); saveErr != nil {
+						log.Printf("Warning: Failed to save login info with user info: %v", saveErr)
+					}
 				} else {
-					store.Save(loginInfo)
+					if saveErr := store.Save(loginInfo); saveErr != nil {
+						log.Printf("Warning: Failed to save login info: %v", saveErr)
+					}
 				}
 
 				responseData["bilibili_user"] = gin.H{

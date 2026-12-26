@@ -254,7 +254,11 @@ var metadataTagStopwords = map[string]struct{}{
 	"video": {}, "videos": {}, "official": {}, "full": {}, "new": {}, "best": {},
 	"part": {}, "ep": {}, "episode": {}, "hd": {}, "4k": {}, "1080p": {}, "60fps": {},
 	"vs": {}, "in": {}, "on": {}, "at": {}, "to": {}, "of": {}, "by": {}, "is": {}, "are": {},
-	"视频": {}, "高清": {}, "完整版": {}, "合集": {},
+	"my": {}, "our": {}, "we": {}, "it": {}, "or": {}, "an": {}, "as": {}, "be": {}, "do": {},
+	"no": {}, "so": {}, "if": {}, "up": {}, "go": {}, "me": {}, "us": {}, "he": {}, "she": {},
+	"will": {}, "can": {}, "not": {}, "but": {}, "all": {}, "about": {}, "into": {}, "out": {},
+	"youtube": {}, "shorts": {},
+	"视频": {}, "高清": {}, "完整版": {}, "合集": {}, "教程": {}, "分享": {}, "日常": {},
 }
 
 func isUsableMetadataTag(tag string) bool {
@@ -283,10 +287,11 @@ func extractTitleKeywordTags(title string) []string {
 	if title == "" {
 		return nil
 	}
-	// 先按常见标题分隔符分段
+	// 先将带空格的连字符分隔符（如 " - "）统一替换为 "|"，保留 yt-dlp / GPT-4o 等连字符词
+	title = strings.ReplaceAll(title, " - ", " | ")
 	segments := strings.FieldsFunc(title, func(r rune) bool {
 		switch r {
-		case '|', '-', '—', '–', '_', '/', '\\', ':', '：', '[', ']', '【', '】', '(', ')', '（', '）', ',', '，', '。', '!', '！', '?', '？', '·', '•':
+		case '|', '—', '–', '_', '/', '\\', ':', '：', '[', ']', '【', '】', '(', ')', '（', '）', ',', '，', '。', '!', '！', '?', '？', '·', '•':
 			return true
 		default:
 			return false
@@ -294,27 +299,8 @@ func extractTitleKeywordTags(title string) []string {
 	})
 	var out []string
 	seen := map[string]struct{}{}
-	add := func(raw string) {
-		cleaned := strings.TrimSpace(raw)
-		if cleaned == "" {
-			return
-		}
-		if len([]rune(cleaned)) > 20 {
-			// 长段拆分为词组
-			for _, w := range strings.Fields(cleaned) {
-				norm := normalizeMetadataTag(w)
-				if !isUsableMetadataTag(norm) {
-					continue
-				}
-				k := strings.ToLower(norm)
-				if _, ok := seen[k]; !ok {
-					seen[k] = struct{}{}
-					out = append(out, norm)
-				}
-			}
-			return
-		}
-		norm := normalizeMetadataTag(cleaned)
+	push := func(raw string) {
+		norm := normalizeMetadataTag(raw)
 		if !isUsableMetadataTag(norm) {
 			return
 		}
@@ -325,7 +311,19 @@ func extractTitleKeywordTags(title string) []string {
 		}
 	}
 	for _, seg := range segments {
-		add(seg)
+		cleaned := strings.TrimSpace(seg)
+		if cleaned == "" {
+			continue
+		}
+		words := strings.Fields(cleaned)
+		if len(words) > 1 {
+			// 多词英文/混合短语按词拆分，避免整句拼成无空格标签
+			for _, w := range words {
+				push(w)
+			}
+			continue
+		}
+		push(cleaned)
 	}
 	return out
 }
@@ -476,7 +474,21 @@ func cleanMetadataDescriptionForTranslation(description string) string {
 		start++
 	}
 
-	return strings.TrimSpace(strings.Join(lines[start:], "\n"))
+	// 同步去除末尾连续纯 hashtag 行
+	end := len(lines)
+	for end > start {
+		line := strings.TrimSpace(lines[end-1])
+		if line == "" {
+			end--
+			continue
+		}
+		if !isPureHashtagLine(line) {
+			break
+		}
+		end--
+	}
+
+	return strings.TrimSpace(strings.Join(lines[start:end], "\n"))
 }
 
 func isPureHashtagLine(line string) bool {
@@ -511,7 +523,7 @@ func splitMetadataTags(text string) []string {
 func normalizeMetadataTag(tag string) string {
 	tag = strings.TrimSpace(tag)
 	tag = strings.Trim(tag, "#＃[]【】()（）{}「」『』.,，。;；:：!！?？\"'`")
-	tag = strings.Join(strings.Fields(tag), "")
+	tag = strings.Join(strings.Fields(tag), " ")
 	if tag == "" {
 		return ""
 	}
@@ -529,17 +541,24 @@ func needsMetadataTranslation(text string) bool {
 		return false
 	}
 
-	hasHan := false
+	var hanCount, letterCount int
 	for _, r := range text {
 		if unicode.Is(unicode.Hangul, r) || unicode.In(r, unicode.Hiragana, unicode.Katakana) {
 			return true
 		}
 		if unicode.Is(unicode.Han, r) {
-			hasHan = true
+			hanCount++
+			letterCount++
+		} else if unicode.IsLetter(r) {
+			letterCount++
 		}
 	}
 
-	return !hasHan
+	if letterCount == 0 {
+		return false
+	}
+	// 仅当汉字占有效字母/文字总数一半及以上时视作已中文化
+	return hanCount*2 < letterCount
 }
 
 // executeWithDeepSeek 使用 DeepSeek 生成元数据
@@ -573,10 +592,8 @@ func (g *GenerateMetadata) executeWithDeepSeek(context map[string]interface{}) b
 	// 3. 解析字幕提取文本
 	subtitleText := g.extractTextFromSRT(string(srtContent))
 	if subtitleText == "" {
-		g.App.Logger.Warn("⚠️  字幕内容为空，使用默认标题和描述")
-		context["video_title"] = g.StateManager.VideoID
-		context["video_description"] = fmt.Sprintf("包含字幕的视频")
-		return true
+		g.App.Logger.Warn("⚠️  字幕内容为空，回退到免费元数据模式（基于原标题/简介/预检标签）")
+		return g.executeWithFreeFallback(context)
 	}
 
 	g.App.Logger.Infof("📝 提取到字幕文本，总长度: %d 字符", len(subtitleText))
@@ -592,11 +609,8 @@ func (g *GenerateMetadata) executeWithDeepSeek(context map[string]interface{}) b
 	metadata, err := g.generateMetadataFromDeepSeek(subtitleText)
 	if err != nil {
 		g.App.Logger.Errorf("❌ 生成标题和描述失败: %v", err)
-		g.App.Logger.Warn("⚠️  将使用默认标题和描述，不影响视频上传")
-		// 使用默认值
-		context["video_title"] = g.StateManager.VideoID
-		context["video_description"] = fmt.Sprintf("包含字幕的视频")
-		return true // API调用失败不算整个任务失败
+		g.App.Logger.Warn("⚠️  DeepSeek 元数据生成失败，回退到免费元数据模式并持久化结果")
+		return g.executeWithFreeFallback(context)
 	}
 
 	return g.saveMetadataResults(metadata, context)

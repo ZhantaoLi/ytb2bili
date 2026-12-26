@@ -1,12 +1,14 @@
 package subtitle
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
 	"go.uber.org/zap"
@@ -104,7 +106,9 @@ func (d *YtdlpSubtitleDownloader) ListSubtitles(videoURL string) (*VideoSubtitle
 	defer cleanup()
 
 	args := d.buildCommandArgs([]string{"--dump-json", "--skip-download"}, videoURL, usableCookies)
-	cmd := exec.Command(ytdlpPath, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ytdlpPath, args...)
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -203,7 +207,9 @@ func (d *YtdlpSubtitleDownloader) DownloadSubtitle(videoURL, language, format, o
 		"-o", outputPath + ".%(ext)s",
 	}, videoURL, usableCookies)
 
-	cmd := exec.Command(ytdlpPath, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ytdlpPath, args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("下载字幕失败: %w, 输出: %s", err, string(output))
@@ -261,7 +267,9 @@ func (d *YtdlpSubtitleDownloader) DownloadAllSubtitles(videoURL, format, outputP
 		"-o", outputPath + ".%(ext)s",
 	}, videoURL, usableCookies)
 
-	cmd := exec.Command(ytdlpPath, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ytdlpPath, args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("下载字幕失败: %w, 输出: %s", err, string(output))
@@ -322,7 +330,9 @@ func CheckYtdlpInstalled() error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(ytdlpPath, "--version")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ytdlpPath, "--version")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("yt-dlp 运行失败 (%s): %w", ytdlpPath, err)

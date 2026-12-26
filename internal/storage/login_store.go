@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
 	"github.com/difyz9/bilibili-go-sdk/bilibili"
 	"encoding/json"
 	"fmt"
@@ -114,20 +115,8 @@ func (s *LoginStore) SaveWithUserInfo(loginInfo *bilibili.LoginInfo, userInfo *U
 		return fmt.Errorf("failed to marshal login info: %w", err)
 	}
 
-	// 确保目录存在
-	dir := filepath.Dir(s.storePath)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("failed to create storage directory: %w", err)
-	}
-
-	// 写入文件（使用临时文件 + 重命名确保原子性）
-	tempPath := s.storePath + ".tmp"
-	if err := os.WriteFile(tempPath, data, 0600); err != nil {
-		return fmt.Errorf("failed to write login info: %w", err)
-	}
-
-	if err := os.Rename(tempPath, s.storePath); err != nil {
-		os.Remove(tempPath) // 清理临时文件
+	// 原子写入敏感登录凭据（含 0600 权限与 Windows ACL 加固）
+	if err := utils.WriteSecretFileAtomic(s.storePath, data); err != nil {
 		return fmt.Errorf("failed to save login info: %w", err)
 	}
 

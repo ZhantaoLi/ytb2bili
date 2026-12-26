@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 )
@@ -26,8 +25,6 @@ const (
 
 var (
 	freeTranslateHTTPClient   = &http.Client{Timeout: 20 * time.Second}
-	freeProxyClientsMu        sync.RWMutex
-	freeProxyClients          = map[string]*http.Client{}
 	freeGoogleGTXURL          = defaultGoogleGTXURL
 	freeMyMemoryURL           = defaultMyMemoryURL
 	freeGoogleTranslateURL    = defaultGoogleTranslateURL
@@ -49,29 +46,11 @@ func (t *TranslateSubtitle) freeHTTPClient() (*http.Client, bool) {
 		proxyCfg := t.App.Config.GetProxyConfig()
 		proxyHost := strings.TrimSpace(proxyCfg.ProxyHost)
 		if proxyCfg.UseProxy && proxyHost != "" {
-			if proxyURL, err := url.Parse(proxyHost); err == nil && proxyURL.Host != "" {
-				freeProxyClientsMu.RLock()
-				cached, ok := freeProxyClients[proxyHost]
-				freeProxyClientsMu.RUnlock()
-				if ok {
-					return cached, true
-				}
-
-				var transport *http.Transport
-				if base, ok := http.DefaultTransport.(*http.Transport); ok {
-					transport = base.Clone()
-				} else {
-					transport = &http.Transport{}
-				}
-				transport.Proxy = http.ProxyURL(proxyURL)
-				client := &http.Client{
+			if tr := getPooledProxyTransport(proxyHost); tr != nil {
+				return &http.Client{
 					Timeout:   20 * time.Second,
-					Transport: transport,
-				}
-				freeProxyClientsMu.Lock()
-				freeProxyClients[proxyHost] = client
-				freeProxyClientsMu.Unlock()
-				return client, true
+					Transport: tr,
+				}, true
 			}
 		}
 	}
@@ -339,8 +318,16 @@ func (t *TranslateSubtitle) translateOneWithMyMemory(text string) (string, error
 	if payload.QuotaFinished {
 		return "", fmt.Errorf("mymemory quota finished")
 	}
-	if statusFloat, ok := payload.ResponseStatus.(float64); ok && int(statusFloat) != http.StatusOK {
-		return "", fmt.Errorf("mymemory status %d: %s", int(statusFloat), strings.TrimSpace(payload.ResponseDetails))
+	switch st := payload.ResponseStatus.(type) {
+	case float64:
+		if int(st) != http.StatusOK {
+			return "", fmt.Errorf("mymemory status %d: %s", int(st), strings.TrimSpace(payload.ResponseDetails))
+		}
+	case string:
+		trimmedSt := strings.TrimSpace(st)
+		if trimmedSt != "" && trimmedSt != "200" {
+			return "", fmt.Errorf("mymemory status %s: %s", trimmedSt, strings.TrimSpace(payload.ResponseDetails))
+		}
 	}
 	result := strings.TrimSpace(html.UnescapeString(payload.ResponseData.TranslatedText))
 	if result == "" {

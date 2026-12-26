@@ -470,23 +470,20 @@ func (v *SubtitleValidator) generateOptimizedSRT(entries []SubtitleEntry, output
 	if err != nil {
 		return fmt.Errorf("创建输出文件失败: %v", err)
 	}
-	defer file.Close()
 
 	writer := bufio.NewWriter(file)
-	defer writer.Flush()
-
 	for _, entry := range entries {
-		// 写入序号
-		fmt.Fprintf(writer, "%d\n", entry.Index)
-
-		// 写入时间码
-		fmt.Fprintf(writer, "%s\n", entry.TimeCode)
-
-		// 写入翻译内容
-		fmt.Fprintf(writer, "%s\n\n", entry.Translated)
+		if _, err := fmt.Fprintf(writer, "%d\n%s\n%s\n\n", entry.Index, entry.TimeCode, entry.Translated); err != nil {
+			_ = file.Close()
+			return fmt.Errorf("写入优化字幕失败: %w", err)
+		}
 	}
 
-	return nil
+	if err := writer.Flush(); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("刷新优化字幕缓冲失败: %w", err)
+	}
+	return file.Close()
 }
 
 // GenerateValidationReport 生成校验报告
@@ -495,39 +492,53 @@ func (v *SubtitleValidator) GenerateValidationReport(result *ValidationResult, r
 	if err != nil {
 		return err
 	}
-	defer file.Close()
 
 	writer := bufio.NewWriter(file)
-	defer writer.Flush()
+	var validPct, missingPct float64
+	if result.TotalEntries > 0 {
+		validPct = float64(result.ValidEntries) / float64(result.TotalEntries) * 100
+		missingPct = float64(result.MissingEntries) / float64(result.TotalEntries) * 100
+	}
 
-	fmt.Fprintf(writer, "字幕校验报告\n")
-	fmt.Fprintf(writer, "========================================\n")
-	fmt.Fprintf(writer, "生成时间: %s\n", time.Now().Format("2006-01-02 15:04:05"))
-	fmt.Fprintf(writer, "处理时间: %v\n", result.ProcessingTime)
-	fmt.Fprintf(writer, "\n")
-
-	fmt.Fprintf(writer, "统计摘要:\n")
-	fmt.Fprintf(writer, "- 总条目数: %d\n", result.TotalEntries)
-	fmt.Fprintf(writer, "- 有效条目: %d (%.1f%%)\n", result.ValidEntries,
-		float64(result.ValidEntries)/float64(result.TotalEntries)*100)
-	fmt.Fprintf(writer, "- 问题条目: %d (%.1f%%)\n", result.MissingEntries,
-		float64(result.MissingEntries)/float64(result.TotalEntries)*100)
-	fmt.Fprintf(writer, "- 修复条目: %d\n", len(result.FixedEntries))
-	fmt.Fprintf(writer, "\n")
-
-	if len(result.IssueDetails) > 0 {
-		fmt.Fprintf(writer, "问题详情:\n")
-		for index, detail := range result.IssueDetails {
-			fmt.Fprintf(writer, "- 条目 %d: %s\n", index, detail)
+	writeLines := func() error {
+		if _, err := fmt.Fprintf(writer, "字幕校验报告\n========================================\n生成时间: %s\n处理时间: %v\n\n",
+			time.Now().Format("2006-01-02 15:04:05"), result.ProcessingTime); err != nil {
+			return err
 		}
-		fmt.Fprintf(writer, "\n")
+		if _, err := fmt.Fprintf(writer, "统计摘要:\n- 总条目数: %d\n- 有效条目: %d (%.1f%%)\n- 问题条目: %d (%.1f%%)\n- 修复条目: %d\n\n",
+			result.TotalEntries, result.ValidEntries, validPct, result.MissingEntries, missingPct, len(result.FixedEntries)); err != nil {
+			return err
+		}
+		if len(result.IssueDetails) > 0 {
+			if _, err := fmt.Fprintf(writer, "问题详情:\n"); err != nil {
+				return err
+			}
+			for index, detail := range result.IssueDetails {
+				if _, err := fmt.Fprintf(writer, "- 条目 %d: %s\n", index, detail); err != nil {
+					return err
+				}
+			}
+			if _, err := fmt.Fprintf(writer, "\n"); err != nil {
+				return err
+			}
+		}
+		if len(result.FixedEntries) > 0 {
+			if _, err := fmt.Fprintf(writer, "修复的条目: %v\n", result.FixedEntries); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 
-	if len(result.FixedEntries) > 0 {
-		fmt.Fprintf(writer, "修复的条目: %v\n", result.FixedEntries)
+	if err := writeLines(); err != nil {
+		_ = file.Close()
+		return err
 	}
-
-	return nil
+	if err := writer.Flush(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
 }
 
 // DeepSeek API 相关结构体（OpenAI 兼容顶层字段）

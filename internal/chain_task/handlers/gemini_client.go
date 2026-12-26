@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -47,17 +46,14 @@ func NewGeminiClientWithProxy(apiKey string, model string, timeout int, maxToken
 	opts := []option.ClientOption{option.WithAPIKey(apiKey)}
 	if proxyCfg.UseProxy {
 		if proxyRaw := strings.TrimSpace(proxyCfg.ProxyHost); proxyRaw != "" {
-			if proxyURL, parseErr := url.Parse(proxyRaw); parseErr == nil && proxyURL.Host != "" {
-				var base http.RoundTripper = http.DefaultTransport
-				if dt, ok := http.DefaultTransport.(*http.Transport); ok {
-					tr := dt.Clone()
-					tr.Proxy = http.ProxyURL(proxyURL)
-					base = tr
-				} else {
-					base = &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+			if tr := getPooledProxyTransport(proxyRaw); tr != nil {
+				httpTimeout := time.Duration(timeout) * time.Second
+				if httpTimeout <= 0 {
+					httpTimeout = 120 * time.Second
 				}
 				httpClient := &http.Client{
-					Transport: &apiKeyRoundTripper{base: base, apiKey: apiKey},
+					Timeout:   httpTimeout,
+					Transport: &apiKeyRoundTripper{base: tr, apiKey: apiKey},
 				}
 				opts = []option.ClientOption{option.WithHTTPClient(httpClient)}
 			}
@@ -127,8 +123,14 @@ func (g *GeminiClient) WaitForFileProcessing(ctx context.Context, file *genai.Fi
 			return fmt.Errorf("文件处理失败")
 		}
 
-		// 等待一段时间后重试
-		time.Sleep(2 * time.Second)
+		// 等待一段时间后重试（响应 ctx 取消）
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
 	}
 }
 

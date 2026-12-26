@@ -19,6 +19,7 @@ const categoryCacheTTL = 30 * time.Minute
 type CategoryHandler struct {
 	BaseHandler
 	accountService  *pkgservices.BilibiliAccountService
+	loginStore      *storage.LoginStore
 	fetchCategories func(cookies string) ([]bilibili.PartitionType, error)
 
 	cacheMu     sync.RWMutex
@@ -80,7 +81,11 @@ func (h *CategoryHandler) resolveBilibiliCookies(c *gin.Context) (cookies string
 		}
 	}
 
-	if loginInfo, err := storage.GetDefaultStore().Load(); err == nil && loginInfo != nil {
+	store := h.loginStore
+	if store == nil {
+		store = storage.GetDefaultStore()
+	}
+	if loginInfo, err := store.Load(); err == nil && loginInfo != nil {
 		if str := strings.TrimSpace(buildCookieString(loginInfo.CookieInfo)); str != "" {
 			return str, false
 		}

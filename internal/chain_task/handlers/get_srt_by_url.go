@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"gorm.io/gorm"
 	"html"
-	"io/ioutil"
+	"io"
 	"net/http"
 	"net/url"
 
@@ -14,10 +14,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/base"
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/manager"
 	"github.com/ZhantaoLi/ytb2bili/internal/core"
 	"github.com/ZhantaoLi/ytb2bili/pkg/cos"
+	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
 )
 
 // XMLText XML 字幕中的文本元素
@@ -147,7 +149,7 @@ func (t *Task03Handler) fetchSrtURL(videoURL string, useProxy bool) (string, err
 		return "", fmt.Errorf("请求失败，状态码: %d", resp.StatusCode)
 	}
 
-	body, err := ioutil.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	if err != nil {
 		return "", err
 	}
@@ -186,6 +188,10 @@ func (t *Task03Handler) getSrtFile(srtURL string) (*TranscriptData, error) {
 
 // fetchSrtContent 实际获取字幕内容的方法
 func (t *Task03Handler) fetchSrtContent(srtURL string, useProxy bool) (*TranscriptData, error) {
+	parsed, err := utils.ValidatePublicHTTPURL(srtURL)
+	if err != nil || (!utils.HostMatchesDomain(parsed.Hostname(), "youtube.com") && !utils.HostMatchesDomain(parsed.Hostname(), "youtu.be")) {
+		return nil, fmt.Errorf("非法的字幕请求 URL")
+	}
 	req, err := http.NewRequest("GET", srtURL, nil)
 	if err != nil {
 		return nil, err
@@ -205,7 +211,7 @@ func (t *Task03Handler) fetchSrtContent(srtURL string, useProxy bool) (*Transcri
 	}
 
 	var transcript XMLTranscript
-	if err := xml.NewDecoder(resp.Body).Decode(&transcript); err != nil {
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 10<<20)).Decode(&transcript); err != nil {
 		return nil, err
 	}
 
@@ -234,7 +240,7 @@ func (t *Task03Handler) fetchSrtContent(srtURL string, useProxy bool) (*Transcri
 
 // createHTTPClient 创建HTTP客户端（支持代理）
 func (t *Task03Handler) createHTTPClient(useProxy bool) *http.Client {
-	client := &http.Client{}
+	client := &http.Client{Timeout: 30 * time.Second}
 
 	proxyCfg := t.App.Config.GetProxyConfig()
 	if useProxy && proxyCfg.UseProxy && strings.TrimSpace(proxyCfg.ProxyHost) != "" {
@@ -244,9 +250,10 @@ func (t *Task03Handler) createHTTPClient(useProxy bool) *http.Client {
 				Proxy: http.ProxyURL(proxyURL),
 			}
 			client = &http.Client{
+				Timeout:   30 * time.Second,
 				Transport: transport,
 			}
-			t.App.Logger.Infof("📡 使用代理: %s", proxyCfg.ProxyHost)
+			t.App.Logger.Infof("📡 使用代理: %s", utils.RedactSensitiveLogText(proxyCfg.ProxyHost))
 		} else {
 			t.App.Logger.Warnf("⚠️ 代理URL解析失败: %v", err)
 		}

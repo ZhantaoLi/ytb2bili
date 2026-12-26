@@ -36,8 +36,11 @@ func TranscodeVideo(inputVideoPath, outputVideoPath, preset string, crf int, aud
 
 // ExtractWaveAudio 从视频文件中分离出WAV格式的音频
 func ExtractWaveAudio(inputFile, outputFile string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
 	// 构造 ffmpeg 命令，提取音频并转换为WAV格式
-	cmd := exec.Command(
+	cmd := exec.CommandContext(
+		ctx,
 		"ffmpeg",
 		"-y",                    // 覆盖输出文件
 		"-i", inputFile,         // 输入文件
@@ -104,8 +107,11 @@ func ExtractAudio(inputFile, outputFile string) error {
 //测试不能使用
 
 func Split_audio_byray(inputFile, outputFile string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
 	// 构造 ffmpeg 命令
-	cmd := exec.Command(
+	cmd := exec.CommandContext(
+		ctx,
 		"ffmpeg",
 		"-y",
 		"-i", inputFile, // 输入文件
@@ -151,8 +157,11 @@ func CheckAudioFile(filePath string) (bool, error) {
 
 // ExtractVideoWithoutAudio 从视频中分离无音视频并编码为 H.264
 func ExtractVideoWithoutAudio(inputVideoPath, outputVideoPath string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
 	// 构建 ffmpeg 命令及其参数
-	cmd := exec.Command(
+	cmd := exec.CommandContext(
+		ctx,
 		"ffmpeg",
 		"-y",
 		"-i", inputVideoPath,
@@ -177,8 +186,10 @@ func ExtractVideoWithoutAudio(inputVideoPath, outputVideoPath string) error {
 }
 
 func ExtractThumbnail(videoPath, outputPath string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Minute)
+	defer cancel()
 	// 构建 ffmpeg 命令
-	cmd := exec.Command("ffmpeg", "-y", "-i", videoPath, "-ss", "00:00:01", "-vframes", "1", outputPath)
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-y", "-i", videoPath, "-ss", "00:00:01", "-vframes", "1", outputPath)
 
 	// 执行命令
 	err := cmd.Run()
@@ -200,8 +211,11 @@ func ConvertToHLS(inputPath, outputDir string) error {
 	//	return err
 	//}
 
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
 	// FFmpeg 命令：将 MP4 转为 HLS
-	cmd := exec.Command(
+	cmd := exec.CommandContext(
+		ctx,
 		"ffmpeg",
 		"-i", inputPath, // 输入文件
 		"-c:v", "libx264", // 视频编码 H.264

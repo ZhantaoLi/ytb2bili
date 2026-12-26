@@ -184,9 +184,13 @@ export default function VideoList({ onVideoSelect }: VideoListProps) {
                     
                     {/* 删除按钮 */}
                     <button
-                      onClick={(e) => handleDelete(video.video_id, video.generated_title || video.title, e)}
-                      className="flex items-center space-x-1 px-2 py-1 text-xs text-red-600 hover:text-red-800 hover:bg-red-50 rounded transition-colors"
-                      title="删除视频"
+                      onClick={(e) => {
+                        if (['002', '201', '301'].includes(video.status)) return;
+                        handleDelete(video.video_id, video.generated_title || video.title, e);
+                      }}
+                      disabled={['002', '201', '301'].includes(video.status)}
+                      className="flex items-center space-x-1 px-2 py-1 text-xs text-red-600 hover:text-red-800 hover:bg-red-50 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                      title={['002', '201', '301'].includes(video.status) ? '任务运行中，暂不可删除' : '删除视频'}
                     >
                       <Trash2 className="w-3 h-3" />
                       <span>删除</span>

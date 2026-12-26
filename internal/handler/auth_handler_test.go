@@ -146,7 +146,9 @@ func TestAdminSetupStatusRequiresSetupWhenNoAdminExists(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	app := core.NewServer(types.NewDefaultConfig(), zap.NewNop().Sugar())
+	cfg := types.NewDefaultConfig()
+	cfg.DataPath = t.TempDir()
+	app := core.NewServer(cfg, zap.NewNop().Sugar())
 	app.DB = db
 	app.Engine.GET("/admin/setup-status", NewAuthHandler(app).adminSetupStatus)
 
@@ -242,7 +244,9 @@ func TestAdminSetupRejectsWhenAdminAlreadyExists(t *testing.T) {
 		t.Fatalf("create existing admin: %v", err)
 	}
 
-	app := core.NewServer(types.NewDefaultConfig(), zap.NewNop().Sugar())
+	cfg := types.NewDefaultConfig()
+	cfg.DataPath = t.TempDir()
+	app := core.NewServer(cfg, zap.NewNop().Sugar())
 	app.DB = db
 	app.Engine.POST("/admin/setup", NewAuthHandler(app).adminSetup)
 
@@ -286,7 +290,9 @@ func TestAdminLoginRejectsLegacyDefaultCredentials(t *testing.T) {
 		t.Fatalf("create legacy admin: %v", err)
 	}
 
-	app := core.NewServer(types.NewDefaultConfig(), zap.NewNop().Sugar())
+	cfg := types.NewDefaultConfig()
+	cfg.DataPath = t.TempDir()
+	app := core.NewServer(cfg, zap.NewNop().Sugar())
 	app.DB = db
 	app.Engine.POST("/admin/login", NewAuthHandler(app).adminLogin)
 

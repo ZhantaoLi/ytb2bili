@@ -11,6 +11,7 @@ import (
 	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/manager"
 	"github.com/ZhantaoLi/ytb2bili/internal/core"
 	"github.com/ZhantaoLi/ytb2bili/internal/core/services"
+	"github.com/ZhantaoLi/ytb2bili/internal/storage"
 	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
 	"go.uber.org/zap"
 	"github.com/glebarez/sqlite"
@@ -60,6 +61,9 @@ func TestExtractAudioFailsWhenSourceVideoIsMissing(t *testing.T) {
 }
 
 func TestUploadSubtitleFailsWhenBVIDIsMissing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	db := newUploadSubtitleTestDB(t)
 	if err := db.Create(&model.SavedVideo{
 		VideoID: "video-without-bvid",
@@ -76,6 +80,7 @@ func TestUploadSubtitleFailsWhenBVIDIsMissing(t *testing.T) {
 		nil,
 		services.NewSavedVideoService(db),
 	)
+	task.LoginStore = storage.NewLoginStore(filepath.Join(home, "login.json"))
 
 	context := map[string]interface{}{}
 	if task.Execute(context) {
@@ -85,6 +90,9 @@ func TestUploadSubtitleFailsWhenBVIDIsMissing(t *testing.T) {
 }
 
 func TestUploadSubtitleFailsWhenSubtitleFilesAreMissing(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	db := newUploadSubtitleTestDB(t)
 	if err := db.Create(&model.SavedVideo{
 		VideoID:  "video-without-subtitles",
@@ -102,6 +110,7 @@ func TestUploadSubtitleFailsWhenSubtitleFilesAreMissing(t *testing.T) {
 		nil,
 		services.NewSavedVideoService(db),
 	)
+	task.LoginStore = storage.NewLoginStore(filepath.Join(home, "login.json"))
 
 	context := map[string]interface{}{}
 	if task.Execute(context) {

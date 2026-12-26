@@ -313,6 +313,7 @@ func PrepareYtDlpCookiesFile(path string) (usablePath string, cleanup func(), fo
 			_ = os.Remove(tmpPath)
 			return "", noop, "header", fmt.Errorf("关闭临时 cookies 文件失败: %w", closeErr)
 		}
+		_ = HardenSecretPath(tmpPath, false)
 		return tmpPath, func() { _ = os.Remove(tmpPath) }, "header", nil
 
 	default:

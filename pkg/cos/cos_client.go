@@ -2,6 +2,7 @@ package cos
 
 import (
 	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
+	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
 	"context"
 	"fmt"
 	"github.com/tencentyun/cos-go-sdk-v5"
@@ -125,7 +126,7 @@ func generateCosKey(ext string) string {
 func getPermission() Permission {
 	permission := Permission{
 		LimitExt:           true,
-		ExtWhiteList:       []string{"jpg", "jpeg", "exe", "msi", "zip", "png", "gif", "bmp", "mp4", "avi", "mov", "wmv", "flv", "webm", "mkv", "mp3", "wav", "m4a", "aac", "srt", "vtt", "m3u8", "ts"},
+		ExtWhiteList:       []string{"jpg", "jpeg", "zip", "png", "gif", "bmp", "mp4", "avi", "mov", "wmv", "flv", "webm", "mkv", "mp3", "wav", "m4a", "aac", "srt", "vtt", "m3u8", "ts"},
 		LimitContentType:   false,
 		LimitContentLength: true,
 	}
@@ -164,8 +165,8 @@ func (c *CosClient) ValidateConfig() error {
 func (c *CosClient) ValidateFileExtension(ext string) error {
 	permission := getPermission()
 
-	// 移除扩展名前的点号（如果存在）用于验证
-	cleanExt := strings.TrimPrefix(ext, ".")
+	// 移除扩展名前的点号并转小写用于验证
+	cleanExt := strings.ToLower(strings.TrimPrefix(ext, "."))
 
 	if permission.LimitExt {
 		if cleanExt == "" || !stringInSlice(cleanExt, permission.ExtWhiteList) {
@@ -373,15 +374,24 @@ func (c *CosClient) GenerateKey(ext string) string {
 
 // UploadAudioFromURL 从URL上传音频
 func (c *CosClient) UploadAudioFromURL(audioURL, keyName string) (string, error) {
+	if _, err := utils.ValidatePublicHTTPURL(audioURL); err != nil {
+		return keyName, fmt.Errorf("invalid audio URL: %w", err)
+	}
 
-	// 发起 HTTP 请求下载音频文件
-	resp, err := http.Get(audioURL)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, audioURL, nil)
+	if err != nil {
+		return keyName, err
+	}
+	httpClient := &http.Client{Timeout: 60 * time.Second}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return keyName, err
 	}
 	defer resp.Body.Close()
 
-	ctx := context.Background()
 	// 检查响应状态码
 	if resp.StatusCode != http.StatusOK {
 		return keyName, fmt.Errorf("failed to download audio: %s", resp.Status)
@@ -393,7 +403,6 @@ func (c *CosClient) UploadAudioFromURL(audioURL, keyName string) (string, error)
 		return keyName, err
 	}
 
-	fmt.Printf("音频文件已成功上传到 COS，新名称为: %s\n", keyName)
 	return keyName, err
 }
 
@@ -761,7 +770,6 @@ func (c *CosClient) GeneratePresignedURL(keyName string) string {
 		return ""
 	}
 
-	fmt.Printf("Presigned URL for the file: %s\n", presignedURL.String())
 	return presignedURL.String()
 }
 

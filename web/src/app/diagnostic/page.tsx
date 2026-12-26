@@ -5,11 +5,15 @@ import { getApiBaseUrl, getFullApiBaseUrl, apiFetch } from '@/lib/api';
 
 export default function DiagnosticPage() {
   const [apiUrl, setApiUrl] = useState('');
+  const [fullBaseUrl, setFullBaseUrl] = useState('');
+  const [apiBaseUrl, setApiBaseUrl] = useState('/api/v1');
   const [testResult, setTestResult] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setApiUrl(process.env.NEXT_PUBLIC_API_URL || 'Not Set');
+    setFullBaseUrl(getFullApiBaseUrl());
+    setApiBaseUrl(getApiBaseUrl());
   }, []);
 
   const testDirectCall = async () => {
@@ -23,8 +27,18 @@ export default function DiagnosticPage() {
           ? { Authorization: `Bearer ${localStorage.getItem('admin_token')}` }
           : undefined,
       });
-      const data = await response.json();
-      setTestResult({ type: 'Direct Call', data });
+      const text = await response.text();
+      let data: any = text;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        // non-JSON response
+      }
+      if (!response.ok) {
+        setError(`Direct Call HTTP ${response.status}: ${typeof data === 'string' ? data : JSON.stringify(data)}`);
+        return;
+      }
+      setTestResult({ type: 'Direct Call', status: response.status, data });
     } catch (err: any) {
       setError(`Direct Call Error: ${err.message}`);
     }
@@ -35,8 +49,18 @@ export default function DiagnosticPage() {
     setTestResult(null);
     try {
       const response = await apiFetch('/auth/status');
-      const data = await response.json();
-      setTestResult({ type: 'Proxy Call', data });
+      const text = await response.text();
+      let data: any = text;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        // non-JSON response
+      }
+      if (!response.ok) {
+        setError(`Proxy Call HTTP ${response.status}: ${typeof data === 'string' ? data : JSON.stringify(data)}`);
+        return;
+      }
+      setTestResult({ type: 'Proxy Call', status: response.status, data });
     } catch (err: any) {
       setError(`Proxy Call Error: ${err.message}`);
     }
@@ -75,13 +99,13 @@ export default function DiagnosticPage() {
               onClick={testDirectCall}
               className="w-full px-4 py-2.5 bg-indigo-600 text-white rounded-xl hover:bg-indigo-500 transition-colors text-sm font-medium"
             >
-              Test Direct Call ({getFullApiBaseUrl()}/api/v1/auth/status)
+              Test Direct Call ({fullBaseUrl || '...'}/api/v1/auth/status)
             </button>
             <button
               onClick={testProxyCall}
               className="w-full px-4 py-2.5 bg-emerald-600 text-white rounded-xl hover:bg-emerald-500 transition-colors text-sm font-medium"
             >
-              Test Unified API Call ({getApiBaseUrl()}/auth/status)
+              Test Unified API Call ({apiBaseUrl}/auth/status)
             </button>
             <button
               onClick={testAPIClient}

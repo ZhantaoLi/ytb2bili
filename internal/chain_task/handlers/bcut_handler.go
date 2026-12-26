@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -174,6 +176,41 @@ func (h *BcutHandler) logErrorf(format string, args ...interface{}) {
 	}
 }
 
+func markSubtitleUploadSkippedForVideo(videoDir, videoID string, db *gorm.DB, reason string) {
+	if strings.TrimSpace(videoDir) != "" {
+		skipTrue := true
+		_ = MergeVideoUploadConfigOverride(videoDir, func(cfg *VideoUploadConfigOverride) {
+			cfg.SkipSubtitleUpload = &skipTrue
+		})
+	}
+	if db != nil && strings.TrimSpace(videoID) != "" {
+		_ = db.Table("tb_task_steps").
+			Where("video_id = ? AND step_name = ? AND status IN ?", videoID, "上传字幕到Bilibili", []string{"pending", "failed"}).
+			Updates(map[string]interface{}{
+				"status":      "skipped",
+				"error_msg":   "",
+				"result_data": fmt.Sprintf(`{"step_skipped":true,"skip_reason":%q}`, reason),
+			}).Error
+	}
+}
+
+func (h *BcutHandler) markAutoSkip(taskCtx map[string]interface{}, reason string) bool {
+	var db *gorm.DB
+	if h != nil && h.App != nil {
+		db = h.App.DB
+	}
+	videoDir := ""
+	videoID := ""
+	if h != nil && h.StateManager != nil {
+		videoDir = h.StateManager.CurrentDir
+		videoID = h.StateManager.VideoID
+	}
+	markSubtitleUploadSkippedForVideo(videoDir, videoID, db, reason)
+	taskCtx["step_skipped"] = true
+	taskCtx["skip_reason"] = reason
+	return true
+}
+
 func (h *BcutHandler) Execute(taskCtx map[string]interface{}) bool {
 	h.logInfof("开始执行字幕获取 / 语音转录步骤")
 
@@ -182,9 +219,7 @@ func (h *BcutHandler) Execute(taskCtx map[string]interface{}) bool {
 		if override, err := LoadVideoUploadConfigOverride(h.StateManager.CurrentDir); err == nil && override != nil && override.SkipSubtitles != nil && *override.SkipSubtitles {
 			reason := "任务已设置为跳过字幕与 ASR"
 			h.logInfof("⏭️  %s", reason)
-			taskCtx["step_skipped"] = true
-			taskCtx["skip_reason"] = reason
-			return true
+			return h.markAutoSkip(taskCtx, reason)
 		}
 	}
 
@@ -214,9 +249,7 @@ func (h *BcutHandler) Execute(taskCtx map[string]interface{}) bool {
 	if whisperCfg.Provider == "none" {
 		reason := "未找到可用原生字幕且已禁用 ASR 回退（provider=none）"
 		h.logInfof("⏭️  %s", reason)
-		taskCtx["step_skipped"] = true
-		taskCtx["skip_reason"] = reason
-		return true
+		return h.markAutoSkip(taskCtx, reason)
 	}
 
 	// 检查音频文件是否存在
@@ -230,9 +263,7 @@ func (h *BcutHandler) Execute(taskCtx map[string]interface{}) bool {
 		if whisperCfg.SkipOnNoSubtitle {
 			reason := fmt.Sprintf("未找到原生字幕且音频文件不存在 (%s)，已按配置跳过 ASR", filepath.Base(audioPath))
 			h.logWarnf("⏭️  %s", reason)
-			taskCtx["step_skipped"] = true
-			taskCtx["skip_reason"] = reason
-			return true
+			return h.markAutoSkip(taskCtx, reason)
 		}
 		h.logErrorf("错误: 音频文件不存在: %s", audioPath)
 		taskCtx["error"] = fmt.Sprintf("音频文件不存在: %s", audioPath)
@@ -258,9 +289,7 @@ func (h *BcutHandler) Execute(taskCtx map[string]interface{}) bool {
 			if whisperCfg.SkipOnNoSubtitle {
 				reason := fmt.Sprintf("未找到原生字幕且 %s 转录失败，已按配置跳过 ASR: %v", whisperCfg.Provider, asrErr)
 				h.logWarnf("⏭️  %s", reason)
-				taskCtx["step_skipped"] = true
-				taskCtx["skip_reason"] = reason
-				return true
+				return h.markAutoSkip(taskCtx, reason)
 			}
 			h.logErrorf("❌ %s 转录失败: %v", whisperCfg.Provider, asrErr)
 			taskCtx["error"] = fmt.Sprintf("%s 转录失败: %v", whisperCfg.Provider, asrErr)
@@ -283,9 +312,7 @@ func (h *BcutHandler) Execute(taskCtx map[string]interface{}) bool {
 		!strings.HasPrefix(h.StateManager.VideoID, "dy_") && !strings.HasPrefix(h.StateManager.VideoID, "BV") {
 		reason := fmt.Sprintf("未找到原生字幕且 B站必剪仅支持中文语音识别（期望语种 %s），已按配置跳过 ASR", h.Language)
 		h.logWarnf("⏭️  %s", reason)
-		taskCtx["step_skipped"] = true
-		taskCtx["skip_reason"] = reason
-		return true
+		return h.markAutoSkip(taskCtx, reason)
 	}
 
 	h.logInfof("📝 使用 B站必剪 转录: %s", audioPath)
@@ -296,9 +323,7 @@ func (h *BcutHandler) Execute(taskCtx map[string]interface{}) bool {
 		if whisperCfg.SkipOnNoSubtitle {
 			reason := fmt.Sprintf("未找到原生字幕且 B站必剪 ASR 不可用，已按配置跳过: %v", err)
 			h.logWarnf("⏭️  %s", reason)
-			taskCtx["step_skipped"] = true
-			taskCtx["skip_reason"] = reason
-			return true
+			return h.markAutoSkip(taskCtx, reason)
 		}
 		h.logErrorf("❌ B站必剪转录失败: %v", err)
 		taskCtx["error"] = fmt.Sprintf("B站必剪转录失败: %v", err)
@@ -309,9 +334,7 @@ func (h *BcutHandler) Execute(taskCtx map[string]interface{}) bool {
 		if whisperCfg.SkipOnNoSubtitle {
 			reason := fmt.Sprintf("B站必剪字幕校验未通过，已按配置跳过: %v", err)
 			h.logWarnf("⏭️  %s", reason)
-			taskCtx["step_skipped"] = true
-			taskCtx["skip_reason"] = reason
-			return true
+			return h.markAutoSkip(taskCtx, reason)
 		}
 		h.logErrorf("❌ 保存字幕失败: %v", err)
 		taskCtx["error"] = fmt.Sprintf("保存字幕失败: %v", err)
@@ -370,7 +393,7 @@ func buildYouTubeSubtitleCommand(options youtubeSubtitleCommandOptions) []string
 	if strings.TrimSpace(options.ProxyURL) != "" {
 		command = append(command, "--proxy", options.ProxyURL)
 	}
-	return append(command, options.VideoURL)
+	return append(command, "--", options.VideoURL)
 }
 
 func preferredYouTubeSubtitleLanguages() []string {
@@ -580,7 +603,7 @@ func detectBcutLanguageMismatch(expectedLang, videoID string, resultData map[str
 	}
 
 	utterances, _ := resultData["utterances"].([]interface{})
-	var hanCount, kanaCount, latinCount int
+	var hanCount, kanaCount, hangulCount, cyrillicCount, latinCount int
 	for _, u := range utterances {
 		m, ok := u.(map[string]interface{})
 		if !ok {
@@ -593,13 +616,17 @@ func detectBcutLanguageMismatch(expectedLang, videoID string, resultData map[str
 				hanCount++
 			case unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r):
 				kanaCount++
+			case unicode.Is(unicode.Hangul, r):
+				hangulCount++
+			case unicode.Is(unicode.Cyrillic, r):
+				cyrillicCount++
 			case unicode.Is(unicode.Latin, r):
 				latinCount++
 			}
 		}
 	}
 
-	totalScript := hanCount + kanaCount + latinCount
+	totalScript := hanCount + kanaCount + hangulCount + cyrillicCount + latinCount
 	if totalScript < 6 {
 		return false, ""
 	}
@@ -608,6 +635,12 @@ func detectBcutLanguageMismatch(expectedLang, videoID string, resultData map[str
 	if base == "ja" {
 		if detectedLang == "zh" || (kanaCount == 0 && hanRatio >= 0.6) {
 			return true, fmt.Sprintf("expected=%s detected=%q han=%d kana=%d latin=%d", base, detectedLang, hanCount, kanaCount, latinCount)
+		}
+		return false, ""
+	}
+	if base == "ko" {
+		if detectedLang == "zh" || (hangulCount == 0 && hanRatio >= 0.5) {
+			return true, fmt.Sprintf("expected=%s detected=%q han=%d hangul=%d latin=%d", base, detectedLang, hanCount, hangulCount, latinCount)
 		}
 		return false, ""
 	}
@@ -809,8 +842,8 @@ func copyLocalFile(src, dst string) error {
 func (h *BcutHandler) transcribeAudio(audioPath string) (map[string]interface{}, error) {
 	duration := probeAudioDuration(audioPath)
 	needSegment := duration > bcutSegmentSeconds
-	if duration <= 0 {
-		// ffprobe 不可用或失败时，按文件体积兜底（> 20MB 仍执行分段避免整文件读入内存）
+	// 无论时长是否超过 600s，只要体积超过 20MB（例如大体积 WAV）都转码切分，避免全量 ReadFile 占内存或格式不符
+	if !needSegment {
 		if fi, err := os.Stat(audioPath); err == nil && fi.Size() > 20*1024*1024 {
 			needSegment = true
 		}
@@ -828,12 +861,12 @@ func (h *BcutHandler) transcribeAudio(audioPath string) (map[string]interface{},
 	combined := map[string]interface{}{}
 	var combinedUtterances []interface{}
 	var language string
+	var offsetMS int64
 	for i, segmentPath := range segmentPaths {
 		if i > 0 && bcutSegmentDelay > 0 {
 			time.Sleep(bcutSegmentDelay)
 		}
-		offsetMS := int64(i * bcutSegmentSeconds * 1000)
-		h.logInfof("🎙️ B站必剪转录片段 %d/%d: %s", i+1, len(segmentPaths), filepath.Base(segmentPath))
+		h.logInfof("🎙️ B站必剪转录片段 %d/%d: %s (offset=%dms)", i+1, len(segmentPaths), filepath.Base(segmentPath), offsetMS)
 		result, err := h.transcribeAudioFile(segmentPath)
 		if err != nil {
 			return nil, fmt.Errorf("片段 %d 转录失败: %w", i+1, err)
@@ -865,6 +898,13 @@ func (h *BcutHandler) transcribeAudio(audioPath string) (map[string]interface{},
 				utterance["end_time"] = end + float64(offsetMS)
 			}
 			combinedUtterances = append(combinedUtterances, utterance)
+		}
+		// 优先使用实际探测的片段时长推进偏移，消除长视频时间戳漂移
+		segDurSec := probeAudioDuration(segmentPath)
+		if segDurSec > 0 {
+			offsetMS += int64(math.Round(segDurSec * 1000))
+		} else {
+			offsetMS += int64(bcutSegmentSeconds) * 1000
 		}
 	}
 
@@ -1141,7 +1181,7 @@ func (h *BcutHandler) queryResult() (map[string]interface{}, error) {
 }
 
 func bcutQueryResultURL(taskID string) string {
-	return fmt.Sprintf("%s?model_id=%s&task_id=%s", bcutQueryResultEndpoint, bcutModelID, taskID)
+	return fmt.Sprintf("%s?model_id=%s&task_id=%s", bcutQueryResultEndpoint, bcutModelID, url.QueryEscape(taskID))
 }
 
 // queryResultWithRetry 轮询查询结果（复用同一 taskID，对 412/429/5xx/临时网络错误做指数退避重试）
@@ -1224,14 +1264,12 @@ func (h *BcutHandler) saveSubtitle(result map[string]interface{}) error {
 		return fmt.Errorf("B站必剪 ASR 仅支持中文语音识别（不支持 language=%s，%s），且未能获取到 YouTube 原生字幕，已拦截疑似中文空耳结果写入 %s；请检查 YouTube Cookies 以拉取原生字幕，或将默认语言调整为 zh", h.Language, detail, filepath.Base(h.StateManager.OriginalSRT))
 	}
 
-	// 创建SRT文件
-	outFile, err := os.Create(h.StateManager.OriginalSRT)
-	if err != nil {
-		return fmt.Errorf("创建字幕文件失败: %v", err)
+	if len(utterances) == 0 {
+		return fmt.Errorf("bcut 转录返回空字幕（utterances 为空）")
 	}
-	defer outFile.Close()
 
-	// 写入SRT格式
+	// 先构建完整 SRT 文本，校验非空后再原子落盘
+	var srtBuf strings.Builder
 	seq := 0
 	for _, u := range utterances {
 		utterance, ok := u.(map[string]interface{})
@@ -1240,6 +1278,9 @@ func (h *BcutHandler) saveSubtitle(result map[string]interface{}) error {
 		}
 		rawText, _ := utterance["transcript"].(string)
 		text := strings.TrimSpace(rawText)
+		if text == "" {
+			continue
+		}
 		startFloat, okStart := utterance["start_time"].(float64)
 		endFloat, okEnd := utterance["end_time"].(float64)
 		if !okStart || !okEnd {
@@ -1247,21 +1288,45 @@ func (h *BcutHandler) saveSubtitle(result map[string]interface{}) error {
 		}
 		seq++
 
-		// B站ASR返回的时间戳是毫秒，需要转换为秒
-		startTime := int64(startFloat)
-		endTime := int64(endFloat)
+		startTime := int64(math.Round(startFloat))
+		endTime := int64(math.Round(endFloat))
 
-		// SRT序号（从1开始）
-		fmt.Fprintf(outFile, "%d\n", seq)
-
-		// SRT时间格式: HH:MM:SS,mmm --> HH:MM:SS,mmm
-		fmt.Fprintf(outFile, "%s --> %s\n",
+		fmt.Fprintf(&srtBuf, "%d\n%s --> %s\n%s\n\n",
+			seq,
 			formatSRTTimeFromMS(startTime),
-			formatSRTTimeFromMS(endTime))
-
-		// 字幕文本
-		fmt.Fprintf(outFile, "%s\n\n", text)
+			formatSRTTimeFromMS(endTime),
+			text)
 	}
+	if seq == 0 {
+		return fmt.Errorf("bcut 转录结果不含有效字幕条目")
+	}
+
+	dir := filepath.Dir(h.StateManager.OriginalSRT)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("创建字幕目录失败: %w", err)
+	}
+	tmpFile, err := os.CreateTemp(dir, ".bcut-*.srt.tmp")
+	if err != nil {
+		return fmt.Errorf("创建临时字幕文件失败: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.WriteString(srtBuf.String()); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("写入字幕文件失败: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("关闭临时字幕文件失败: %w", err)
+	}
+	if err := os.Rename(tmpPath, h.StateManager.OriginalSRT); err != nil {
+		return fmt.Errorf("保存字幕文件失败: %w", err)
+	}
+	cleanupTmp = false
 
 	// 提取语言信息
 	if lang, ok := resultData["language"].(string); ok {
@@ -1323,7 +1388,7 @@ func (h *BcutHandler) makeRequest(method, reqURL string, payload interface{}) (m
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return nil, &bcutRequestError{Retryable: true, Err: fmt.Errorf("读取响应失败: %w", err)}
 	}
@@ -1359,7 +1424,10 @@ func (h *BcutHandler) makeRequest(method, reqURL string, payload interface{}) (m
 	}
 
 	code, ok := result["code"].(float64)
-	if !ok || int(code) != 0 {
+	if !ok {
+		return nil, fmt.Errorf("API响应缺少数值型 code 字段, response=%s", snippet)
+	}
+	if int(code) != 0 {
 		message := "未知错误"
 		if msg, ok := result["message"].(string); ok {
 			message = msg

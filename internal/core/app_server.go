@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,9 +35,12 @@ func NewServer(config *types.AppConfig, logger *zap.SugaredLogger) *AppServer {
 	// 设置Gin模式
 	gin.SetMode(gin.ReleaseMode)
 	gin.DefaultWriter = io.Discard
+	engine := gin.Default()
+	// 默认不信任任意 X-Forwarded-For 伪造代理头
+	_ = engine.SetTrustedProxies(nil)
 	return &AppServer{
 		Config: config,
-		Engine: gin.Default(),
+		Engine: engine,
 		Logger: logger,
 	}
 }
@@ -59,7 +63,8 @@ func (s *AppServer) setupMiddleware() {
 		method := c.Request.Method
 		origin := c.Request.Header.Get("Origin")
 		if origin != "" {
-			if isAllowedCredentialOrigin(origin) {
+			c.Header("Vary", "Origin")
+			if s.isAllowedCredentialOrigin(origin) {
 				c.Header("Access-Control-Allow-Origin", origin)
 				c.Header("Access-Control-Allow-Methods", "POST, GET, OPTIONS, PUT, DELETE")
 				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Accept, Cache-Control, X-Requested-With, X-App-Id, X-Timestamp, X-Nonce, X-Sign")
@@ -76,12 +81,6 @@ func (s *AppServer) setupMiddleware() {
 			c.AbortWithStatus(http.StatusNoContent)
 			return
 		}
-
-		defer func() {
-			if err := recover(); err != nil {
-				s.Logger.Infof("Panic info is: %v", err)
-			}
-		}()
 
 		c.Next()
 	})
@@ -117,7 +116,20 @@ func (s *AppServer) setupMiddleware() {
 	})
 }
 
+func (s *AppServer) isAllowedCredentialOrigin(origin string) bool {
+	return isAllowedCredentialOriginWithListen(origin, func() string {
+		if s != nil && s.Config != nil {
+			return s.Config.Listen
+		}
+		return ""
+	}())
+}
+
 func isAllowedCredentialOrigin(origin string) bool {
+	return isAllowedCredentialOriginWithListen(origin, "")
+}
+
+func isAllowedCredentialOriginWithListen(origin, listenAddr string) bool {
 	parsed, err := url.Parse(origin)
 	if err != nil {
 		return false
@@ -125,13 +137,28 @@ func isAllowedCredentialOrigin(origin string) bool {
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return false
 	}
+	if parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
 
 	switch parsed.Hostname() {
 	case "localhost", "127.0.0.1", "::1":
-		return true
 	default:
 		return false
 	}
+
+	port := parsed.Port()
+	if port == "" || port == "3000" || port == "3001" || port == "8096" {
+		return true
+	}
+	if listenAddr != "" {
+		if idx := strings.LastIndex(listenAddr, ":"); idx >= 0 {
+			if listenPort := strings.TrimSpace(listenAddr[idx+1:]); listenPort != "" && port == listenPort {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Run 启动服务器

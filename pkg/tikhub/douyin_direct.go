@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
 	"go.uber.org/zap"
 )
 
@@ -63,7 +64,7 @@ func (r *DirectResolver) Resolve(ctx context.Context, input string) (*DouyinVide
 
 	// Expand short URLs (v.douyin.com → real page URL)
 	realURL := shareURL
-	if strings.Contains(shareURL, "v.douyin.com") {
+	if parsedShare, parseErr := url.Parse(shareURL); parseErr == nil && utils.HostMatchesDomain(parsedShare.Hostname(), "v.douyin.com") {
 		realURL, err = r.expandShortURL(ctx, shareURL)
 		if err != nil {
 			return nil, fmt.Errorf("expand short url: %w", err)
@@ -88,6 +89,10 @@ func (r *DirectResolver) Resolve(ctx context.Context, input string) (*DouyinVide
 }
 
 func (r *DirectResolver) expandShortURL(ctx context.Context, shortURL string) (string, error) {
+	parsedShort, err := utils.ValidatePublicHTTPURL(shortURL)
+	if err != nil || !utils.HostMatchesDomain(parsedShort.Hostname(), "v.douyin.com") {
+		return "", fmt.Errorf("invalid douyin short url")
+	}
 	client := &http.Client{
 		Timeout: directResolveTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -106,6 +111,9 @@ func (r *DirectResolver) expandShortURL(ctx context.Context, shortURL string) (s
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		if loc := resp.Header.Get("Location"); loc != "" {
+			if _, locErr := utils.ValidatePublicHTTPURL(loc); locErr != nil {
+				return "", fmt.Errorf("unsafe redirect location: %w", locErr)
+			}
 			return loc, nil
 		}
 	}
@@ -145,7 +153,7 @@ func (r *DirectResolver) scrapeIesDY(ctx context.Context, awemeID, originalShare
 		return nil, fmt.Errorf("iesdouyin returned HTTP %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	if err != nil {
 		return nil, err
 	}
@@ -205,15 +213,20 @@ func (r *DirectResolver) scrapeIesDY(ctx context.Context, awemeID, originalShare
 
 	item := page.VideoInfoRes.ItemList[0]
 
-	// No-watermark URL: replace playwm with play
+	// No-watermark URL: replace playwm with play (validate public http/https URL)
 	var videoURLList []string
 	if rawVideoURL := firstNonEmptyURL(item.Video.PlayAddr.URLList); rawVideoURL != "" {
-		videoURLList = []string{strings.ReplaceAll(rawVideoURL, "playwm", "play")}
+		candidate := strings.ReplaceAll(rawVideoURL, "playwm", "play")
+		if _, urlErr := utils.ValidatePublicHTTPURL(candidate); urlErr == nil {
+			videoURLList = []string{candidate}
+		}
 	}
 
 	var coverURLList []string
 	if rawCoverURL := firstNonEmptyURL(item.Video.Cover.URLList); rawCoverURL != "" {
-		coverURLList = []string{rawCoverURL}
+		if _, urlErr := utils.ValidatePublicHTTPURL(rawCoverURL); urlErr == nil {
+			coverURLList = []string{rawCoverURL}
+		}
 	}
 
 	resolvedID := strings.TrimSpace(item.AwemeID)
@@ -400,6 +413,9 @@ func (d *directChunkDL) run(ctx context.Context) error {
 		zap.Int("pending", len(pending)),
 	)
 
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	chunkCh := make(chan int, len(pending))
 	errCh := make(chan error, len(pending))
 	var wg sync.WaitGroup
@@ -409,8 +425,13 @@ func (d *directChunkDL) run(ctx context.Context) error {
 		go func() {
 			defer wg.Done()
 			for idx := range chunkCh {
-				if err := d.downloadChunk(ctx, idx); err != nil {
+				if runCtx.Err() != nil {
+					return
+				}
+				if err := d.downloadChunk(runCtx, idx); err != nil {
 					errCh <- fmt.Errorf("chunk %d: %w", idx, err)
+					cancel()
+					return
 				}
 			}
 		}()
@@ -424,6 +445,9 @@ func (d *directChunkDL) run(ctx context.Context) error {
 	close(errCh)
 
 	for err := range errCh {
+		for _, idx := range chunks {
+			_ = os.Remove(fmt.Sprintf("%s.part%d", d.outputFile, idx))
+		}
 		return err
 	}
 
@@ -543,14 +567,17 @@ func (d *directChunkDL) downloadChunkOnce(ctx context.Context, idx int, start, e
 	written, copyErr := io.Copy(f, resp.Body)
 	closeErr := f.Close()
 	if copyErr != nil {
+		_ = os.Remove(tmpFile)
 		return copyErr
 	}
 	if closeErr != nil {
+		_ = os.Remove(tmpFile)
 		return closeErr
 	}
 
 	expect := end - start + 1
 	if written != expect {
+		_ = os.Remove(tmpFile)
 		return fmt.Errorf("size mismatch: expected %d got %d", expect, written)
 	}
 	d.markDone(idx, written)
