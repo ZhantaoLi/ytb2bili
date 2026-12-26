@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Cookie,
   Globe,
+  HardDrive,
   RefreshCw,
   Save,
   Search,
@@ -17,7 +18,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 
-type SettingsTab = 'general' | 'cookies' | 'proxy' | 'ai' | 'bilibili';
+type SettingsTab = 'general' | 'cookies' | 'proxy' | 'ai' | 'bilibili' | 'storage';
 
 interface ApiEnvelope<T> {
   code: number;
@@ -42,6 +43,8 @@ interface CookiesStatus {
   updated_at?: string;
   size_bytes: number;
   priority_override: boolean;
+  cookie_fallback_browser?: string;
+  detected_browser?: string;
 }
 
 interface ProxyConfig {
@@ -101,9 +104,16 @@ interface GeminiConfig {
 
 interface WhisperConfig {
   enabled: boolean;
+  provider?: string;
+  api_base_url?: string;
+  api_key?: string;
+  has_api_key?: boolean;
+  model?: string;
+  binary_path?: string;
   language: string;
   model_path: string;
   threads: number;
+  skip_on_no_subtitle?: boolean;
 }
 
 interface BilibiliConfig {
@@ -121,6 +131,43 @@ interface BilibiliConfig {
   up_selection_reply: number;
   up_close_reply: number;
   up_close_reward: number;
+  subtitle_upload_delay_minutes?: number;
+}
+
+interface StoragePolicyConfig {
+  auto_clean_temp_audio: boolean;
+  auto_clean_uploaded_video: boolean;
+  retention_days: number;
+}
+
+interface VideoStorageItem {
+  video_id: string;
+  title?: string;
+  status?: string;
+  dir: string;
+  total_bytes: number;
+  video_bytes: number;
+  temp_bytes: number;
+  other_bytes: number;
+  can_clean_temp: boolean;
+  can_clean_video: boolean;
+}
+
+interface StorageUsageReport {
+  root_dir: string;
+  total_bytes: number;
+  video_bytes: number;
+  temp_bytes: number;
+  other_bytes: number;
+  reclaimable_temp_bytes: number;
+  reclaimable_video_bytes: number;
+  video_count: number;
+  items: VideoStorageItem[];
+}
+
+interface StorageDataEnvelope {
+  config: StoragePolicyConfig;
+  usage: StorageUsageReport;
 }
 
 interface BilibiliCategory {
@@ -137,11 +184,12 @@ interface CategoryListResponse {
 }
 
 const TABS: { id: SettingsTab; label: string; icon: typeof Settings }[] = [
-  { id: 'general', label: '基础与上传', icon: Settings },
+  { id: 'general', label: '基础与字幕', icon: Settings },
   { id: 'cookies', label: 'YouTube Cookies', icon: Cookie },
   { id: 'proxy', label: '代理设置', icon: Globe },
   { id: 'ai', label: '翻译与 AI', icon: Sparkles },
   { id: 'bilibili', label: 'B 站投稿默认', icon: Tv },
+  { id: 'storage', label: '存储与清理', icon: HardDrive },
 ];
 
 async function readEnvelope<T>(res: Response): Promise<ApiEnvelope<T>> {
@@ -192,13 +240,29 @@ export default function SettingsPage() {
   const [autoUpload, setAutoUpload] = useState(false);
   const [whisper, setWhisper] = useState<WhisperConfig>({
     enabled: true,
+    provider: 'bcut',
+    api_base_url: '',
+    api_key: '',
+    has_api_key: false,
+    model: '',
+    binary_path: '',
     language: 'en',
     model_path: '',
     threads: 0,
+    skip_on_no_subtitle: false,
   });
+  const [whisperKeyDraft, setWhisperKeyDraft] = useState('');
 
   const [cookiesStatus, setCookiesStatus] = useState<CookiesStatus | null>(null);
   const [cookiesInput, setCookiesInput] = useState('');
+  const [cookieFallbackBrowser, setCookieFallbackBrowser] = useState('auto');
+
+  const [storagePolicy, setStoragePolicy] = useState<StoragePolicyConfig>({
+    auto_clean_temp_audio: true,
+    auto_clean_uploaded_video: false,
+    retention_days: 0,
+  });
+  const [storageUsage, setStorageUsage] = useState<StorageUsageReport | null>(null);
 
   const [proxy, setProxy] = useState<ProxyConfig>({ useProxy: false, proxyHost: '' });
   const [proxyTest, setProxyTest] = useState<ProxyTestResult | null>(null);
@@ -266,6 +330,7 @@ export default function SettingsPage() {
     up_selection_reply: 0,
     up_close_reply: 0,
     up_close_reward: 1,
+    subtitle_upload_delay_minutes: 60,
   });
   const [categories, setCategories] = useState<BilibiliCategory[]>([]);
   const [categorySource, setCategorySource] = useState<string>('');
@@ -307,6 +372,7 @@ export default function SettingsPage() {
         gemRes,
         biliRes,
         catRes,
+        storageRes,
       ] = await Promise.all([
         apiFetch('/config/auto-upload'),
         apiFetch('/config/whisper'),
@@ -318,9 +384,10 @@ export default function SettingsPage() {
         apiFetch('/config/gemini'),
         apiFetch('/config/bilibili'),
         apiFetch('/category/list'),
+        apiFetch('/config/storage'),
       ]);
 
-      const [autoEnv, whisperEnv, cookiesEnv, proxyEnv, dsEnv, oaiEnv, dlxEnv, gemEnv, biliEnv, catEnv] =
+      const [autoEnv, whisperEnv, cookiesEnv, proxyEnv, dsEnv, oaiEnv, dlxEnv, gemEnv, biliEnv, catEnv, storageEnv] =
         await Promise.all([
           readEnvelope<{ enabled: boolean }>(autoRes),
           readEnvelope<WhisperConfig>(whisperRes),
@@ -332,6 +399,7 @@ export default function SettingsPage() {
           readEnvelope<GeminiConfig>(gemRes),
           readEnvelope<BilibiliConfig>(biliRes),
           readEnvelope<CategoryListResponse>(catRes),
+          readEnvelope<StorageDataEnvelope>(storageRes),
         ]);
 
       const failed: string[] = [];
@@ -339,7 +407,10 @@ export default function SettingsPage() {
       else failed.push('自动上传');
       if (whisperEnv.code === 200 && whisperEnv.data) setWhisper(whisperEnv.data);
       else failed.push('字幕配置');
-      if (cookiesEnv.code === 200 && cookiesEnv.data) setCookiesStatus(cookiesEnv.data);
+      if (cookiesEnv.code === 200 && cookiesEnv.data) {
+        setCookiesStatus(cookiesEnv.data);
+        setCookieFallbackBrowser(cookiesEnv.data.cookie_fallback_browser || 'auto');
+      }
       else failed.push('YouTube Cookies');
       if (proxyEnv.code === 200 && proxyEnv.data) setProxy(proxyEnv.data);
       else failed.push('代理设置');
@@ -356,6 +427,10 @@ export default function SettingsPage() {
       if (catEnv.code === 200 && catEnv.data && Array.isArray(catEnv.data.typelist)) {
         setCategories(catEnv.data.typelist);
         setCategorySource(catEnv.data.source || '');
+      }
+      if (storageEnv.code === 200 && storageEnv.data) {
+        setStoragePolicy(storageEnv.data.config);
+        setStorageUsage(storageEnv.data.usage);
       }
       if (failed.length > 0) {
         showNotice('error', `部分配置加载失败：${failed.join('、')}`);
@@ -463,25 +538,120 @@ export default function SettingsPage() {
     setSavingKey('whisper');
     setNotice(null);
     try {
+      const payload: Record<string, unknown> = {
+        enabled: whisper.enabled,
+        provider: whisper.provider || 'bcut',
+        api_base_url: whisper.api_base_url || '',
+        model: whisper.model || '',
+        binary_path: whisper.binary_path || '',
+        model_path: whisper.model_path || '',
+        threads: Number(whisper.threads) || 0,
+        language: whisper.language,
+        skip_on_no_subtitle: Boolean(whisper.skip_on_no_subtitle),
+      };
+      if (whisperKeyDraft.trim()) {
+        payload.api_key = whisperKeyDraft.trim();
+      }
       const res = await apiFetch('/config/whisper', {
         method: 'PUT',
-        body: JSON.stringify({
-          enabled: whisper.enabled,
-          language: whisper.language,
-        }),
+        body: JSON.stringify(payload),
       });
       const env = await readEnvelope<WhisperConfig>(res);
       if (!res.ok || env.code !== 200 || !env.data) {
-        showNotice('error', env.message || '保存字幕配置失败');
+        showNotice('error', env.message || '保存字幕与 ASR 配置失败');
         return;
       }
       setWhisper(env.data);
-      showNotice('success', env.message || '字幕分支配置已保存');
+      setWhisperKeyDraft('');
+      showNotice('success', env.message || '字幕与 ASR 配置已保存');
     } catch {
       showNotice('error', '保存失败，请检查后端服务');
     } finally {
       setSavingKey(null);
     }
+  };
+
+  const handleSaveCookieFallback = async (browser: string) => {
+    setCookieFallbackBrowser(browser);
+    setSavingKey('cookie-fallback');
+    setNotice(null);
+    try {
+      const res = await apiFetch('/config/youtube-cookies/fallback', {
+        method: 'PUT',
+        body: JSON.stringify({ browser }),
+      });
+      const env = await readEnvelope<CookiesStatus>(res);
+      if (!res.ok || env.code !== 200 || !env.data) {
+        showNotice('error', env.message || '保存浏览器回退策略失败');
+        return;
+      }
+      setCookiesStatus(env.data);
+      showNotice('success', env.message || '浏览器 Cookie 回退策略已保存');
+    } catch {
+      showNotice('error', '保存浏览器回退策略失败');
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
+  const handleSaveStoragePolicy = async () => {
+    setSavingKey('storage-policy');
+    setNotice(null);
+    try {
+      const res = await apiFetch('/config/storage', {
+        method: 'PUT',
+        body: JSON.stringify({
+          auto_clean_temp_audio: storagePolicy.auto_clean_temp_audio,
+          auto_clean_uploaded_video: storagePolicy.auto_clean_uploaded_video,
+          retention_days: Math.max(0, Number(storagePolicy.retention_days) || 0),
+        }),
+      });
+      const env = await readEnvelope<StoragePolicyConfig>(res);
+      if (!res.ok || env.code !== 200 || !env.data) {
+        showNotice('error', env.message || '保存存储策略失败');
+        return;
+      }
+      setStoragePolicy(env.data);
+      showNotice('success', env.message || '存储清理策略已保存');
+    } catch {
+      showNotice('error', '保存存储策略失败');
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
+  const handleCleanupStorage = async (scope: 'temp' | 'uploaded_videos', videoId?: string) => {
+    if (scope === 'uploaded_videos' && !confirm('确定要清理已完成(400)任务的本地原始视频文件吗？清理后不可恢复。')) {
+      return;
+    }
+    setSavingKey(`cleanup-${scope}-${videoId || 'all'}`);
+    setNotice(null);
+    try {
+      const res = await apiFetch('/config/storage/cleanup', {
+        method: 'POST',
+        body: JSON.stringify({ scope, video_id: videoId || '' }),
+      });
+      const env = await readEnvelope<{ usage?: StorageUsageReport }>(res);
+      if (!res.ok || env.code !== 200) {
+        showNotice('error', env.message || '清理失败');
+        return;
+      }
+      if (env.data?.usage) {
+        setStorageUsage(env.data.usage);
+      }
+      showNotice('success', env.message || '清理完成');
+    } catch {
+      showNotice('error', '清理请求失败');
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
+  const formatBytes = (bytes: number) => {
+    if (!bytes || bytes <= 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+    return `${(bytes / Math.pow(1024, idx)).toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
   };
 
   const handleCookieFileSelect = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -750,6 +920,7 @@ export default function SettingsPage() {
           up_selection_reply: bilibili.up_selection_reply,
           up_close_reply: bilibili.up_close_reply,
           up_close_reward: bilibili.up_close_reward,
+          subtitle_upload_delay_minutes: Math.max(0, Number(bilibili.subtitle_upload_delay_minutes ?? 60)),
         }),
       });
       const env = await readEnvelope<BilibiliConfig>(res);
@@ -866,14 +1037,14 @@ export default function SettingsPage() {
 
               <div className="glass-panel rounded-2xl p-5 space-y-4">
                 <div>
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Subtitles</div>
-                  <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100 mt-0.5">字幕识别分支</h3>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Subtitles & ASR</div>
+                  <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100 mt-0.5">字幕识别与多语种 ASR 后端</h3>
                 </div>
                 <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/50 p-4">
                   <div>
-                    <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">启用 B 站必剪字幕分支（原 WhisperConfig）</div>
+                    <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">启用字幕与 ASR 分支</div>
                     <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                      开启时优先拉取 YouTube 原生字幕，缺失时复用本地字幕或调用 B 站必剪 ASR；关闭时仅依赖数据库已有字幕 JSON。
+                      开启时优先拉取 YouTube 原生字幕，缺失时按下方 ASR 后端回退转录；关闭时仅依赖数据库已有字幕 JSON。
                     </div>
                   </div>
                   <Toggle
@@ -881,19 +1052,118 @@ export default function SettingsPage() {
                     onChange={(v) => setWhisper((s) => ({ ...s, enabled: v }))}
                   />
                 </div>
-                <div className="max-w-lg">
-                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">默认语言</label>
-                  <input
-                    type="text"
-                    value={whisper.language}
-                    onChange={(e) => setWhisper((s) => ({ ...s, language: e.target.value }))}
-                    className="w-full max-w-sm rounded-lg px-3 py-2 text-sm form-input"
-                    placeholder="en"
+
+                <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/50 p-4">
+                  <div>
+                    <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">无可用字幕时自动跳过 ASR 继续准备</div>
+                    <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      适用于风景、纯音乐、白噪音等无对白视频；找不到原生字幕且 ASR 不可用或不匹配时自动标记为 skipped，继续生成封面与元数据进入就绪态。
+                    </div>
+                  </div>
+                  <Toggle
+                    checked={Boolean(whisper.skip_on_no_subtitle)}
+                    onChange={(v) => setWhisper((s) => ({ ...s, skip_on_no_subtitle: v }))}
                   />
-                  <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                    填 auto 或留空可自动探测视频原声字幕；填 en 等语种未命中时也会自动回退探测视频实际可用字幕（如韩/日/中原生字幕）。回退的 B 站必剪 ASR 仅支持中文语音识别，外语视频缺失 YouTube 字幕时会自动拦截疑似中文空耳结果。
-                  </p>
                 </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">ASR 回退引擎</label>
+                    <select
+                      value={whisper.provider || 'bcut'}
+                      onChange={(e) => setWhisper((s) => ({ ...s, provider: e.target.value }))}
+                      className="w-full rounded-lg px-3 py-2 text-sm form-input"
+                    >
+                      <option value="bcut">B 站必剪 ASR（免费，仅中文语音）</option>
+                      <option value="whisper_api">OpenAI 兼容 Whisper API（多语种：Groq / SiliconFlow / OpenAI）</option>
+                      <option value="whisper_cli">本地 whisper.cpp / whisper-cli（多语种离线）</option>
+                      <option value="none">禁用 ASR 回退（仅用原生字幕，无字幕自动跳过）</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">默认语言</label>
+                    <input
+                      type="text"
+                      value={whisper.language}
+                      onChange={(e) => setWhisper((s) => ({ ...s, language: e.target.value }))}
+                      className="w-full rounded-lg px-3 py-2 text-sm form-input"
+                      placeholder="auto / en / zh / ja / ko"
+                    />
+                  </div>
+                </div>
+
+                {(whisper.provider === 'whisper_api') && (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-900/40 p-4">
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">API Base URL</label>
+                      <input
+                        type="text"
+                        value={whisper.api_base_url || ''}
+                        onChange={(e) => setWhisper((s) => ({ ...s, api_base_url: e.target.value }))}
+                        className="w-full rounded-lg px-3 py-2 text-xs font-mono form-input"
+                        placeholder="https://api.groq.com/openai/v1"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                        API Key {whisper.has_api_key ? `（已保存: ${whisper.api_key}）` : ''}
+                      </label>
+                      <input
+                        type="password"
+                        value={whisperKeyDraft}
+                        onChange={(e) => setWhisperKeyDraft(e.target.value)}
+                        className="w-full rounded-lg px-3 py-2 text-xs font-mono form-input"
+                        placeholder="留空保持不变"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">模型名</label>
+                      <input
+                        type="text"
+                        value={whisper.model || ''}
+                        onChange={(e) => setWhisper((s) => ({ ...s, model: e.target.value }))}
+                        className="w-full rounded-lg px-3 py-2 text-xs font-mono form-input"
+                        placeholder="whisper-large-v3-turbo"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {(whisper.provider === 'whisper_cli') && (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-900/40 p-4">
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">whisper-cli 路径（留空查 PATH）</label>
+                      <input
+                        type="text"
+                        value={whisper.binary_path || ''}
+                        onChange={(e) => setWhisper((s) => ({ ...s, binary_path: e.target.value }))}
+                        className="w-full rounded-lg px-3 py-2 text-xs font-mono form-input"
+                        placeholder="/usr/local/bin/whisper-cli"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">本地模型文件路径</label>
+                      <input
+                        type="text"
+                        value={whisper.model_path || ''}
+                        onChange={(e) => setWhisper((s) => ({ ...s, model_path: e.target.value }))}
+                        className="w-full rounded-lg px-3 py-2 text-xs font-mono form-input"
+                        placeholder="/models/ggml-medium.bin"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">线程数（0=默认）</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={whisper.threads || 0}
+                        onChange={(e) => setWhisper((s) => ({ ...s, threads: Number(e.target.value) || 0 }))}
+                        className="w-full rounded-lg px-3 py-2 text-xs font-mono form-input"
+                      />
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex justify-end">
                   <button
                     type="button"
@@ -902,7 +1172,7 @@ export default function SettingsPage() {
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium transition-colors disabled:opacity-50"
                   >
                     <Save className="w-4 h-4" />
-                    {savingKey === 'whisper' ? '保存中...' : '保存字幕配置'}
+                    {savingKey === 'whisper' ? '保存中...' : '保存字幕与 ASR 配置'}
                   </button>
                 </div>
               </div>
@@ -983,6 +1253,32 @@ export default function SettingsPage() {
                   注意：检测到 <span className="font-mono">data/cookies/</span> 下存在更高优先级的 <span className="font-mono">cookies_*.txt</span>，下载时会优先读取该文件，而不是此处保存的 <span className="font-mono">cookies.txt</span>。
                 </div>
               )}
+
+              {/* 浏览器 Cookie 回退策略 (#22) */}
+              <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">浏览器 Cookie 自动回退策略</div>
+                  <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    当未配置 cookies.txt 或验证失败时是否回退读取本机浏览器。当前主机探测结果：
+                    <span className="font-mono text-zinc-700 dark:text-zinc-200 ml-1">
+                      {cookiesStatus?.detected_browser || '未检测到可用浏览器（无 Chrome 环境不会盲目报错）'}
+                    </span>
+                  </div>
+                </div>
+                <select
+                  value={cookieFallbackBrowser}
+                  disabled={savingKey === 'cookie-fallback'}
+                  onChange={(e) => handleSaveCookieFallback(e.target.value)}
+                  className="rounded-lg px-3 py-2 text-xs form-input sm:w-48 shrink-0"
+                >
+                  <option value="auto">自动探测本机浏览器</option>
+                  <option value="none">禁用浏览器回退</option>
+                  <option value="chrome">强制 Chrome</option>
+                  <option value="edge">强制 Edge</option>
+                  <option value="firefox">强制 Firefox</option>
+                  <option value="chromium">强制 Chromium</option>
+                </select>
+              </div>
 
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
@@ -1650,6 +1946,28 @@ export default function SettingsPage() {
                 </div>
               </div>
 
+              {/* 字幕自动上传延迟 (#19) */}
+              <div className="max-w-md">
+                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
+                  字幕自动上传延迟（分钟）
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={bilibili.subtitle_upload_delay_minutes ?? 60}
+                  onChange={(e) =>
+                    setBilibili((s) => ({
+                      ...s,
+                      subtitle_upload_delay_minutes: Math.max(0, Number(e.target.value) || 0),
+                    }))
+                  }
+                  className="w-full max-w-xs rounded-lg px-3 py-2 text-sm font-mono form-input"
+                />
+                <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  默认 60 分钟（等待 B 站转码完成）；设为 0 表示视频上传完成后由调度器尽快自动上传字幕。
+                </p>
+              </div>
+
               {/* 预留高级开关（SDK 暂未生效） */}
               <details className="rounded-xl border border-zinc-200/70 dark:border-zinc-800/80 bg-zinc-50/70 dark:bg-zinc-900/30 px-4 py-3">
                 <summary className="cursor-pointer text-xs font-medium text-zinc-500 dark:text-zinc-400 select-none">
@@ -1682,6 +2000,183 @@ export default function SettingsPage() {
                   <Save className="w-4 h-4" />
                   {savingKey === 'bilibili' ? '保存中...' : '保存投稿默认配置'}
                 </button>
+              </div>
+            </div>
+          )}
+
+          {/* STORAGE (#21) */}
+          {activeTab === 'storage' && (
+            <div className="space-y-4">
+              <div className="glass-panel rounded-2xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Disk Usage</div>
+                    <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100 mt-0.5">磁盘占用与手动清理</h3>
+                    {storageUsage?.root_dir && (
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 font-mono">{storageUsage.root_dir}</p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleCleanupStorage('temp')}
+                      disabled={savingKey !== null || !storageUsage?.reclaimable_temp_bytes}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>一键清理临时音频/切片 ({formatBytes(storageUsage?.reclaimable_temp_bytes || 0)})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCleanupStorage('uploaded_videos')}
+                      disabled={savingKey !== null || !storageUsage?.reclaimable_video_bytes}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-300 dark:border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 text-xs font-medium disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>清理已完成(400)视频 ({formatBytes(storageUsage?.reclaimable_video_bytes || 0)})</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/50 p-3.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">总占用</div>
+                    <div className="mt-1 text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                      {formatBytes(storageUsage?.total_bytes || 0)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/50 p-3.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">视频文件</div>
+                    <div className="mt-1 text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                      {formatBytes(storageUsage?.video_bytes || 0)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/50 p-3.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">临时音频/切片</div>
+                    <div className="mt-1 text-base font-semibold text-amber-600 dark:text-amber-400">
+                      {formatBytes(storageUsage?.temp_bytes || 0)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/50 p-3.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">任务目录数</div>
+                    <div className="mt-1 text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                      {storageUsage?.video_count || 0}
+                    </div>
+                  </div>
+                </div>
+
+                {storageUsage && storageUsage.items.length > 0 && (
+                  <div className="overflow-x-auto rounded-xl border border-zinc-200/80 dark:border-zinc-800">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-zinc-50 dark:bg-zinc-900/60 text-zinc-500 dark:text-zinc-400">
+                        <tr>
+                          <th className="px-3 py-2 font-medium">视频</th>
+                          <th className="px-3 py-2 font-medium">状态</th>
+                          <th className="px-3 py-2 font-medium">视频文件</th>
+                          <th className="px-3 py-2 font-medium">临时产物</th>
+                          <th className="px-3 py-2 font-medium text-right">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-200/70 dark:divide-zinc-800">
+                        {storageUsage.items.slice(0, 20).map((item) => (
+                          <tr key={item.dir} className="bg-white/40 dark:bg-zinc-950/20">
+                            <td className="px-3 py-2 max-w-[220px] truncate text-zinc-800 dark:text-zinc-200" title={item.title || item.video_id}>
+                              {item.title || item.video_id}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-zinc-500">{item.status || '-'}</td>
+                            <td className="px-3 py-2 font-mono text-zinc-700 dark:text-zinc-300">{formatBytes(item.video_bytes)}</td>
+                            <td className="px-3 py-2 font-mono text-amber-600 dark:text-amber-400">{formatBytes(item.temp_bytes)}</td>
+                            <td className="px-3 py-2 text-right space-x-1.5 whitespace-nowrap">
+                              {item.can_clean_temp && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCleanupStorage('temp', item.video_id)}
+                                  disabled={savingKey !== null}
+                                  className="px-2 py-1 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 disabled:opacity-50"
+                                >
+                                  清临时
+                                </button>
+                              )}
+                              {item.can_clean_video && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCleanupStorage('uploaded_videos', item.video_id)}
+                                  disabled={savingKey !== null}
+                                  className="px-2 py-1 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 hover:bg-rose-100 disabled:opacity-50"
+                                >
+                                  清视频
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              <div className="glass-panel rounded-2xl p-5 space-y-4">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Auto Cleanup Policy</div>
+                  <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100 mt-0.5">自动清理策略</h3>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/50 p-4">
+                  <div>
+                    <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">准备完成后自动清理临时音频与切片</div>
+                    <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      任务进入就绪态（200）后自动清理 bcut_segments/ 与临时 mp3/wav 文件，保留原始视频、正式字幕与封面（默认开启）。
+                    </div>
+                  </div>
+                  <Toggle
+                    checked={storagePolicy.auto_clean_temp_audio}
+                    onChange={(v) => setStoragePolicy((s) => ({ ...s, auto_clean_temp_audio: v }))}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-4 rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/50 p-4">
+                  <div>
+                    <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">全部上传完成后自动清理本地原始视频（mp4）</div>
+                    <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      任务全部完成（400）后自动删除大体积视频文件，保留字幕与元数据记录（默认关闭）。
+                    </div>
+                  </div>
+                  <Toggle
+                    checked={storagePolicy.auto_clean_uploaded_video}
+                    onChange={(v) => setStoragePolicy((s) => ({ ...s, auto_clean_uploaded_video: v }))}
+                  />
+                </div>
+
+                <div className="max-w-md">
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
+                    已完成任务视频保留天数（0 表示不按天数自动删除）
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={storagePolicy.retention_days}
+                    onChange={(e) =>
+                      setStoragePolicy((s) => ({
+                        ...s,
+                        retention_days: Math.max(0, Number(e.target.value) || 0),
+                      }))
+                    }
+                    className="w-full max-w-xs rounded-lg px-3 py-2 text-sm font-mono form-input"
+                  />
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleSaveStoragePolicy}
+                    disabled={savingKey === 'storage-policy'}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium transition-colors disabled:opacity-50"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingKey === 'storage-policy' ? '保存中...' : '保存存储清理策略'}
+                  </button>
+                </div>
               </div>
             </div>
           )}

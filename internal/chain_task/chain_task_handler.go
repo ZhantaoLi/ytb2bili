@@ -312,6 +312,7 @@ func (h *ChainTaskHandler) RunTaskChain(video models2.TbVideo) {
 			h.App.Logger.Errorf("更新任务状态为完成时出错: %v", err)
 		} else {
 			h.App.Logger.Infof("任务 %s 执行成功，状态已更新为完成", video.VideoId)
+			h.autoCleanTempArtifactsIfEnabled(stateManager.CurrentDir, video.VideoId)
 		}
 	} else {
 		// 任务失败，更新状态为失败
@@ -437,13 +438,22 @@ func (h *ChainTaskHandler) RunSingleTaskStep(videoID, stepName string) error {
 
 	// 更新步骤状态
 	if success {
-		if err := h.TaskStepService.UpdateTaskStepStatus(videoID, stepName, "completed"); err != nil {
+		stepStatus := model.TaskStepStatusCompleted
+		if skipped, ok := result["step_skipped"].(bool); ok && skipped {
+			stepStatus = model.TaskStepStatusSkipped
+		}
+		if err := h.TaskStepService.UpdateTaskStepStatus(videoID, stepName, stepStatus); err != nil {
 			h.App.Logger.Errorf("更新任务步骤状态失败: %v", err)
 		}
 		if isVideoUploadStep {
 			_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "300")
 		} else if isSubtitleUploadStep {
 			_ = h.SavedVideoService.UpdateStatus(savedVideo.ID, "400")
+			if h.App != nil && h.App.Config != nil && h.App.Config.GetStorageConfig().AutoCleanUploadedVideo {
+				if rm, freed, cleanErr := services.CleanVideoFiles(stateManager.CurrentDir); cleanErr == nil && rm > 0 {
+					h.App.Logger.Infof("🧹 上传完成自动清理本地视频 (%s): 删除 %d 个文件，释放 %.2f MB", videoID, rm, float64(freed)/(1024*1024))
+				}
+			}
 		}
 		if err := h.TaskStepService.UpdateTaskStepResult(videoID, stepName, result); err != nil {
 			h.App.Logger.Errorf("更新任务步骤结果失败: %v", err)
@@ -451,7 +461,7 @@ func (h *ChainTaskHandler) RunSingleTaskStep(videoID, stepName string) error {
 		if !isVideoUploadStep && !isSubtitleUploadStep {
 			h.advancePreparationAfterStepSuccess(savedVideo, stateManager.CurrentDir)
 		}
-		h.App.Logger.Infof("任务步骤 %s 执行成功", stepName)
+		h.App.Logger.Infof("任务步骤 %s 执行成功 (status=%s)", stepName, stepStatus)
 	} else {
 		if err := h.TaskStepService.UpdateTaskStepStatus(videoID, stepName, "failed", errorMsg); err != nil {
 			h.App.Logger.Errorf("更新任务步骤状态失败: %v", err)
@@ -497,6 +507,7 @@ func (h *ChainTaskHandler) advancePreparationAfterStepSuccess(savedVideo *model.
 			return
 		}
 		h.App.Logger.Infof("✅ 视频 %s 准备阶段步骤已全部完成，状态推进为 200", savedVideo.VideoID)
+		h.autoCleanTempArtifactsIfEnabled(currentDir, savedVideo.VideoID)
 		return
 	}
 
@@ -592,7 +603,11 @@ func (w *TaskStepWrapper) Execute(context map[string]interface{}) (success bool)
 
 	// 更新步骤状态
 	if success {
-		if err := w.taskStepService.UpdateTaskStepStatus(w.videoID, stepName, "completed"); err != nil {
+		stepStatus := model.TaskStepStatusCompleted
+		if skipped, ok := context["step_skipped"].(bool); ok && skipped {
+			stepStatus = model.TaskStepStatusSkipped
+		}
+		if err := w.taskStepService.UpdateTaskStepStatus(w.videoID, stepName, stepStatus); err != nil {
 			w.logger.Errorf("更新任务步骤状态失败: %v", err)
 		}
 
@@ -606,6 +621,9 @@ func (w *TaskStepWrapper) Execute(context map[string]interface{}) (success bool)
 		if err := w.taskStepService.UpdateTaskStepResult(w.videoID, stepName, result); err != nil {
 			w.logger.Errorf("更新任务步骤结果失败: %v", err)
 		}
+		// 清理单步的跳过标志，避免串流污染后续正常步骤（如 下载封面 / 生成视频元数据）
+		delete(context, "step_skipped")
+		delete(context, "skip_reason")
 	} else {
 		errorMsg := ""
 		if err, exists := context["error"]; exists {
@@ -623,6 +641,21 @@ func (w *TaskStepWrapper) Execute(context map[string]interface{}) (success bool)
 // updateSavedVideoStatus 更新 SavedVideo 的状态
 func (h *ChainTaskHandler) updateSavedVideoStatus(id uint, status string) error {
 	return h.SavedVideoService.UpdateStatus(id, status)
+}
+
+func (h *ChainTaskHandler) autoCleanTempArtifactsIfEnabled(videoDir, videoID string) {
+	if h == nil || h.App == nil || h.App.Config == nil {
+		return
+	}
+	if !h.App.Config.GetStorageConfig().AutoCleanTempAudio {
+		return
+	}
+	removed, freed, err := services.CleanTempArtifacts(videoDir)
+	if err != nil {
+		h.App.Logger.Warnf("⚠️ 准备完成自动清理临时产物失败 (%s): %v", videoID, err)
+	} else if removed > 0 {
+		h.App.Logger.Infof("🧹 准备完成自动清理临时音频/切片 (%s): 删除 %d 个文件，释放 %.2f MB", videoID, removed, float64(freed)/(1024*1024))
+	}
 }
 
 func (h *ChainTaskHandler) markVideoReadyForUploadIfPossible(savedVideo *model.SavedVideo, currentDir string) {

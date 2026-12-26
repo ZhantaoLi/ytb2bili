@@ -3,8 +3,20 @@
 import Link from 'next/link';
 import { getApiBaseUrl, apiFetch } from '@/lib/api';
 import QuickStartChecklist from '@/components/onboarding/QuickStartChecklist';
-import { Plus, Youtube, Video, AlertCircle, CheckCircle, Upload, ListChecks, Clock, Settings, Link2, Twitter, LinkIcon, DownloadCloud, Lightbulb } from 'lucide-react';
+import { Plus, Youtube, Video, AlertCircle, CheckCircle, Upload, ListChecks, Clock, Settings, Link2, Twitter, LinkIcon, DownloadCloud, Lightbulb, Search, AlertTriangle } from 'lucide-react';
 import { useState, useRef } from 'react';
+
+interface VideoProbeResult {
+  video_id?: string;
+  title: string;
+  uploader?: string;
+  duration: number;
+  language?: string;
+  filesize_approx: number;
+  manual_subtitles: string[];
+  auto_subtitles: string[];
+  warnings?: string[];
+}
 
 export default function HomePage() {
   // Segment 控制状态
@@ -12,6 +24,10 @@ export default function HomePage() {
 
   // URL 提交状态
   const [videoUrl, setVideoUrl] = useState('');
+  const [skipSubtitles, setSkipSubtitles] = useState(false);
+  const [isProbing, setIsProbing] = useState(false);
+  const [probeResult, setProbeResult] = useState<VideoProbeResult | null>(null);
+  const [probeError, setProbeError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitMessage, setSubmitMessage] = useState('');
   const [messageType, setMessageType] = useState<'success' | 'error' | ''>('');
@@ -49,6 +65,7 @@ export default function HomePage() {
           playlistId: '',
           timestamp: new Date().toISOString(),
           savedAt: new Date().toISOString(),
+          skipSubtitles,
         }),
       });
 
@@ -56,8 +73,11 @@ export default function HomePage() {
 
       if (result.success) {
         setMessageType('success');
-        setSubmitMessage(`视频链接已成功提交！${result.data?.isExisting ? '(更新了现有记录)' : ''}`);
+        setSubmitMessage(`视频链接已成功提交！${result.data?.isExisting ? '(更新了现有记录)' : ''}${skipSubtitles ? '（已设为跳过字幕与翻译）' : ''}`);
         setVideoUrl(''); // 清空输入框
+        setProbeResult(null);
+        setProbeError('');
+        setSkipSubtitles(false);
       } else {
         setMessageType('error');
         setSubmitMessage(result.message || '提交失败，请重试');
@@ -69,6 +89,43 @@ export default function HomePage() {
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  // 下载前快速预检视频元信息与可用字幕 (#18)
+  const handleProbeUrl = async () => {
+    if (!videoUrl.trim()) {
+      setProbeError('请先输入视频链接');
+      return;
+    }
+    setIsProbing(true);
+    setProbeError('');
+    setProbeResult(null);
+    try {
+      const response = await apiFetch('/videos/probe', {
+        method: 'POST',
+        body: JSON.stringify({ url: videoUrl.trim() }),
+      });
+      const result = await response.json();
+      if ((result.code === 200 || result.code === 0) && result.data) {
+        setProbeResult(result.data);
+      } else {
+        setProbeError(result.message || '预检失败，请检查链接或代理设置');
+      }
+    } catch {
+      setProbeError('预检请求失败，请检查后端服务');
+    } finally {
+      setIsProbing(false);
+    }
+  };
+
+  const formatDurationSec = (sec: number) => {
+    if (!sec || sec <= 0) return '未知';
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    if (h > 0) return `${h}小时${m}分${s}秒`;
+    if (m > 0) return `${m}分${s}秒`;
+    return `${s}秒`;
   };
 
   // 检测视频平台类型
@@ -270,6 +327,102 @@ export default function HomePage() {
                         </div>
                       </div>
                     </div>
+
+                    {/* 跳过字幕选项 + 预检/提交按钮 */}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <label className="inline-flex items-center gap-2 text-xs sm:text-sm text-gray-600 dark:text-gray-300 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={skipSubtitles}
+                          onChange={(e) => setSkipSubtitles(e.target.checked)}
+                          className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span>无字幕 / 快速模式：跳过字幕与翻译，直接准备视频与封面</span>
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={handleProbeUrl}
+                        disabled={isProbing || isSubmitting || !videoUrl.trim()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs sm:text-sm font-medium hover:bg-indigo-100 dark:hover:bg-indigo-500/20 disabled:opacity-50 transition-colors"
+                      >
+                        {isProbing ? (
+                          <>
+                            <div className="w-3.5 h-3.5 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
+                            <span>预检中...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Search className="w-4 h-4" />
+                            <span>预检元信息与字幕</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {probeError && (
+                      <div className="p-3 rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50/80 dark:bg-rose-500/10 text-xs sm:text-sm text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                        <span>{probeError}</span>
+                      </div>
+                    )}
+
+                    {probeResult && (
+                      <div className="p-4 rounded-xl border border-blue-200/80 dark:border-zinc-700 bg-white/80 dark:bg-zinc-900/70 space-y-2.5 text-xs sm:text-sm">
+                        <div className="font-semibold text-gray-900 dark:text-white line-clamp-2">
+                          {probeResult.title}
+                        </div>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600 dark:text-gray-400">
+                          {probeResult.uploader && <span>作者：{probeResult.uploader}</span>}
+                          <span>时长：{formatDurationSec(probeResult.duration)}</span>
+                          <span>预估体积：{probeResult.filesize_approx > 0 ? formatFileSize(probeResult.filesize_approx) : '未知'}</span>
+                          <span>原声语种：{probeResult.language || '未标注'}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          <span className="text-gray-500 dark:text-gray-400">可用字幕：</span>
+                          {probeResult.manual_subtitles.length === 0 && probeResult.auto_subtitles.length === 0 ? (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300">
+                              无原生字幕轨道
+                            </span>
+                          ) : (
+                            <>
+                              {probeResult.manual_subtitles.slice(0, 6).map((lang) => (
+                                <span
+                                  key={`m-${lang}`}
+                                  className="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300"
+                                >
+                                  人工:{lang}
+                                </span>
+                              ))}
+                              {probeResult.auto_subtitles
+                                .filter((l) => l.endsWith('-orig') || l === 'en' || l.startsWith('zh'))
+                                .slice(0, 5)
+                                .map((lang) => (
+                                  <span
+                                    key={`a-${lang}`}
+                                    className="px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-900/40 text-blue-800 dark:text-blue-300"
+                                  >
+                                    自动:{lang}
+                                  </span>
+                                ))}
+                            </>
+                          )}
+                        </div>
+                        {probeResult.warnings && probeResult.warnings.length > 0 && (
+                          <div className="space-y-1.5 pt-1">
+                            {probeResult.warnings.map((w, idx) => (
+                              <div
+                                key={idx}
+                                className="flex items-start gap-2 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+                              >
+                                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                                <span>{w}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     <button
                       type="submit"

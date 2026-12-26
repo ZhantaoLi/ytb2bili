@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ZhantaoLi/ytb2bili/internal/core/services"
 	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
+	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
 	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
 	"github.com/gin-gonic/gin"
 )
@@ -21,17 +23,23 @@ import (
 const maxCookieUploadBytes = utils.MaxCookieFileBytes
 
 type YouTubeCookiesStatusResponse struct {
-	Exists           bool     `json:"exists"`
-	Path             string   `json:"path"`
-	TargetPath       string   `json:"target_path"`
-	Source           string   `json:"source"`
-	Format           string   `json:"format"`
-	CookieCount      int      `json:"cookie_count"`
-	HasAuthCookies   bool     `json:"has_auth_cookies"`
-	AuthCookieNames  []string `json:"auth_cookie_names"`
-	UpdatedAt        string   `json:"updated_at,omitempty"`
-	SizeBytes        int64    `json:"size_bytes"`
-	PriorityOverride bool     `json:"priority_override"`
+	Exists                bool     `json:"exists"`
+	Path                  string   `json:"path"`
+	TargetPath            string   `json:"target_path"`
+	Source                string   `json:"source"`
+	Format                string   `json:"format"`
+	CookieCount           int      `json:"cookie_count"`
+	HasAuthCookies        bool     `json:"has_auth_cookies"`
+	AuthCookieNames       []string `json:"auth_cookie_names"`
+	UpdatedAt             string   `json:"updated_at,omitempty"`
+	SizeBytes             int64    `json:"size_bytes"`
+	PriorityOverride      bool     `json:"priority_override"`
+	CookieFallbackBrowser string   `json:"cookie_fallback_browser"`
+	DetectedBrowser       string   `json:"detected_browser,omitempty"`
+}
+
+type CookieFallbackBrowserRequest struct {
+	Browser string `json:"browser"`
 }
 
 type YouTubeCookiesUpdateRequest struct {
@@ -113,51 +121,77 @@ type GeminiConfigResponse struct {
 }
 
 type WhisperConfigRequest struct {
-	Enabled   *bool   `json:"enabled,omitempty"`
-	Language  *string `json:"language,omitempty"`
-	ModelPath *string `json:"model_path,omitempty"`
-	Threads   *int    `json:"threads,omitempty"`
+	Enabled          *bool   `json:"enabled,omitempty"`
+	Provider         *string `json:"provider,omitempty"`
+	APIBaseURL       *string `json:"api_base_url,omitempty"`
+	APIKey           *string `json:"api_key,omitempty"`
+	Model            *string `json:"model,omitempty"`
+	BinaryPath       *string `json:"binary_path,omitempty"`
+	Language         *string `json:"language,omitempty"`
+	ModelPath        *string `json:"model_path,omitempty"`
+	Threads          *int    `json:"threads,omitempty"`
+	SkipOnNoSubtitle *bool   `json:"skip_on_no_subtitle,omitempty"`
 }
 
 type WhisperConfigResponse struct {
-	Enabled   bool   `json:"enabled"`
-	Language  string `json:"language"`
-	ModelPath string `json:"model_path"`
-	Threads   int    `json:"threads"`
+	Enabled          bool   `json:"enabled"`
+	Provider         string `json:"provider"`
+	APIBaseURL       string `json:"api_base_url"`
+	APIKey           string `json:"api_key"`
+	HasApiKey        bool   `json:"has_api_key"`
+	Model            string `json:"model"`
+	BinaryPath       string `json:"binary_path"`
+	Language         string `json:"language"`
+	ModelPath        string `json:"model_path"`
+	Threads          int    `json:"threads"`
+	SkipOnNoSubtitle bool   `json:"skip_on_no_subtitle"`
 }
 
 type BilibiliConfigRequest struct {
-	Copyright           *int    `json:"copyright,omitempty"`
-	Source              *string `json:"source,omitempty"`
-	NoReprint           *int    `json:"no_reprint,omitempty"`
-	UseOriginalTitle    *bool   `json:"use_original_title,omitempty"`
-	UseOriginalDesc     *bool   `json:"use_original_desc,omitempty"`
-	CustomTitleTemplate *string `json:"custom_title_template,omitempty"`
-	CustomDescTemplate  *string `json:"custom_desc_template,omitempty"`
-	Tid                 *int    `json:"tid,omitempty"`
-	Dynamic             *string `json:"dynamic,omitempty"`
-	OpenElec            *int    `json:"open_elec,omitempty"`
-	SelectionReserve    *int64  `json:"selection_reserve,omitempty"`
-	UpSelectionReply    *int    `json:"up_selection_reply,omitempty"`
-	UpCloseReply        *int    `json:"up_close_reply,omitempty"`
-	UpCloseReward       *int    `json:"up_close_reward,omitempty"`
+	Copyright                  *int    `json:"copyright,omitempty"`
+	Source                     *string `json:"source,omitempty"`
+	NoReprint                  *int    `json:"no_reprint,omitempty"`
+	UseOriginalTitle           *bool   `json:"use_original_title,omitempty"`
+	UseOriginalDesc            *bool   `json:"use_original_desc,omitempty"`
+	CustomTitleTemplate        *string `json:"custom_title_template,omitempty"`
+	CustomDescTemplate         *string `json:"custom_desc_template,omitempty"`
+	Tid                        *int    `json:"tid,omitempty"`
+	Dynamic                    *string `json:"dynamic,omitempty"`
+	OpenElec                   *int    `json:"open_elec,omitempty"`
+	SelectionReserve           *int64  `json:"selection_reserve,omitempty"`
+	UpSelectionReply           *int    `json:"up_selection_reply,omitempty"`
+	UpCloseReply               *int    `json:"up_close_reply,omitempty"`
+	UpCloseReward              *int    `json:"up_close_reward,omitempty"`
+	SubtitleUploadDelayMinutes *int    `json:"subtitle_upload_delay_minutes,omitempty"`
 }
 
 type BilibiliConfigResponse struct {
-	Copyright           int    `json:"copyright"`
-	Source              string `json:"source"`
-	NoReprint           int    `json:"no_reprint"`
-	UseOriginalTitle    bool   `json:"use_original_title"`
-	UseOriginalDesc     bool   `json:"use_original_desc"`
-	CustomTitleTemplate string `json:"custom_title_template"`
-	CustomDescTemplate  string `json:"custom_desc_template"`
-	Tid                 int    `json:"tid"`
-	Dynamic             string `json:"dynamic"`
-	OpenElec            int    `json:"open_elec"`
-	SelectionReserve    int64  `json:"selection_reserve"`
-	UpSelectionReply    int    `json:"up_selection_reply"`
-	UpCloseReply        int    `json:"up_close_reply"`
-	UpCloseReward       int    `json:"up_close_reward"`
+	Copyright                  int    `json:"copyright"`
+	Source                     string `json:"source"`
+	NoReprint                  int    `json:"no_reprint"`
+	UseOriginalTitle           bool   `json:"use_original_title"`
+	UseOriginalDesc            bool   `json:"use_original_desc"`
+	CustomTitleTemplate        string `json:"custom_title_template"`
+	CustomDescTemplate         string `json:"custom_desc_template"`
+	Tid                        int    `json:"tid"`
+	Dynamic                    string `json:"dynamic"`
+	OpenElec                   int    `json:"open_elec"`
+	SelectionReserve           int64  `json:"selection_reserve"`
+	UpSelectionReply           int    `json:"up_selection_reply"`
+	UpCloseReply               int    `json:"up_close_reply"`
+	UpCloseReward              int    `json:"up_close_reward"`
+	SubtitleUploadDelayMinutes int    `json:"subtitle_upload_delay_minutes"`
+}
+
+type StorageConfigRequest struct {
+	AutoCleanTempAudio     *bool `json:"auto_clean_temp_audio,omitempty"`
+	AutoCleanUploadedVideo *bool `json:"auto_clean_uploaded_video,omitempty"`
+	RetentionDays          *int  `json:"retention_days,omitempty"`
+}
+
+type StorageCleanupRequest struct {
+	Scope   string `json:"scope"`    // "temp" | "uploaded_videos"
+	VideoID string `json:"video_id"` // 可选，仅清理单条视频
 }
 
 func (h *ConfigHandler) configDir() string {
@@ -238,15 +272,19 @@ func normalizeCookiesToNetscape(raw string, now time.Time) (normalized string, c
 func (h *ConfigHandler) buildYouTubeCookiesStatus() YouTubeCookiesStatusResponse {
 	targetPath := filepath.Join(h.configDir(), "cookies.txt")
 	activePath, source, priorityOverride := h.activeCookiesFile()
+	fallbackCfg := h.App.Config.GetCookieFallbackBrowser()
+	detectedBrowser, _ := utils.DetectAvailableCookieBrowser("auto")
 
 	resp := YouTubeCookiesStatusResponse{
-		Exists:           false,
-		Path:             "",
-		TargetPath:       targetPath,
-		Source:           source,
-		Format:           "none",
-		AuthCookieNames:  []string{},
-		PriorityOverride: priorityOverride,
+		Exists:                false,
+		Path:                  "",
+		TargetPath:            targetPath,
+		Source:                source,
+		Format:                "none",
+		AuthCookieNames:       []string{},
+		PriorityOverride:      priorityOverride,
+		CookieFallbackBrowser: fallbackCfg,
+		DetectedBrowser:       detectedBrowser,
 	}
 
 	if activePath != "" {
@@ -399,6 +437,39 @@ func (h *ConfigHandler) deleteYouTubeCookies(c *gin.Context) {
 		"code":    200,
 		"message": msg,
 		"data":    resp,
+	})
+}
+
+func (h *ConfigHandler) updateCookieFallbackBrowser(c *gin.Context) {
+	var req CookieFallbackBrowserRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "请求参数错误: " + err.Error()})
+		return
+	}
+	normalized, ok := utils.NormalizeCookieFallbackBrowser(req.Browser)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "不支持的浏览器回退策略，仅支持 auto/none/chrome/edge/firefox/chromium/brave/safari"})
+		return
+	}
+
+	h.App.Config.Lock()
+	prev := h.App.Config.CookieFallbackBrowser
+	h.App.Config.CookieFallbackBrowser = normalized
+	err := types.SaveConfigLocked(h.App.Config)
+	if err != nil {
+		h.App.Config.CookieFallbackBrowser = prev
+	}
+	h.App.Config.Unlock()
+
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "保存配置失败: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code":    200,
+		"message": "浏览器 Cookie 回退策略已保存（热生效）",
+		"data":    h.buildYouTubeCookiesStatus(),
 	})
 }
 
@@ -827,15 +898,26 @@ func (h *ConfigHandler) updateGeminiConfig(c *gin.Context) {
 
 func (h *ConfigHandler) getWhisperConfig(c *gin.Context) {
 	cfg := h.App.Config.GetWhisperConfig()
+	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
+	if provider == "" {
+		provider = "bcut"
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
 		"message": "success",
 		"data": WhisperConfigResponse{
-			Enabled:   cfg.Enabled,
-			Language:  cfg.Language,
-			ModelPath: cfg.ModelPath,
-			Threads:   cfg.Threads,
+			Enabled:          cfg.Enabled,
+			Provider:         provider,
+			APIBaseURL:       cfg.APIBaseURL,
+			APIKey:           maskApiKey(cfg.APIKey),
+			HasApiKey:        strings.TrimSpace(cfg.APIKey) != "",
+			Model:            cfg.Model,
+			BinaryPath:       cfg.BinaryPath,
+			Language:         cfg.Language,
+			ModelPath:        cfg.ModelPath,
+			Threads:          cfg.Threads,
+			SkipOnNoSubtitle: cfg.SkipOnNoSubtitle,
 		},
 	})
 }
@@ -850,11 +932,27 @@ func (h *ConfigHandler) updateWhisperConfig(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "threads 不能小于 0"})
 		return
 	}
+	if req.Provider != nil {
+		p := strings.ToLower(strings.TrimSpace(*req.Provider))
+		switch p {
+		case "", "bcut", "whisper_api", "whisper_cli", "none":
+		default:
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "provider 仅支持 bcut、whisper_api、whisper_cli 或 none"})
+			return
+		}
+	}
+	if req.APIBaseURL != nil && strings.TrimSpace(*req.APIBaseURL) != "" {
+		if err := validateServiceURL(*req.APIBaseURL, "Whisper API Base URL"); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": err.Error()})
+			return
+		}
+	}
 
 	h.App.Config.Lock()
 	if h.App.Config.WhisperConfig == nil {
 		h.App.Config.WhisperConfig = &types.WhisperConfig{
 			Enabled:  true,
+			Provider: "bcut",
 			Language: "en",
 		}
 	}
@@ -862,6 +960,25 @@ func (h *ConfigHandler) updateWhisperConfig(c *gin.Context) {
 	cfg := h.App.Config.WhisperConfig
 	if req.Enabled != nil {
 		cfg.Enabled = *req.Enabled
+	}
+	if req.Provider != nil {
+		p := strings.ToLower(strings.TrimSpace(*req.Provider))
+		if p == "" {
+			p = "bcut"
+		}
+		cfg.Provider = p
+	}
+	if req.APIBaseURL != nil {
+		cfg.APIBaseURL = strings.TrimSpace(*req.APIBaseURL)
+	}
+	if req.APIKey != nil {
+		cfg.APIKey = strings.TrimSpace(*req.APIKey)
+	}
+	if req.Model != nil {
+		cfg.Model = strings.TrimSpace(*req.Model)
+	}
+	if req.BinaryPath != nil {
+		cfg.BinaryPath = strings.TrimSpace(*req.BinaryPath)
 	}
 	if req.Language != nil {
 		cfg.Language = strings.TrimSpace(*req.Language)
@@ -871,6 +988,9 @@ func (h *ConfigHandler) updateWhisperConfig(c *gin.Context) {
 	}
 	if req.Threads != nil && *req.Threads >= 0 {
 		cfg.Threads = *req.Threads
+	}
+	if req.SkipOnNoSubtitle != nil {
+		cfg.SkipOnNoSubtitle = *req.SkipOnNoSubtitle
 	}
 
 	err := types.SaveConfigLocked(h.App.Config)
@@ -885,14 +1005,25 @@ func (h *ConfigHandler) updateWhisperConfig(c *gin.Context) {
 		return
 	}
 
+	provider := snap.Provider
+	if provider == "" {
+		provider = "bcut"
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
-		"message": "字幕分支配置已保存（热生效）",
+		"message": "字幕与 ASR 配置已保存（热生效）",
 		"data": WhisperConfigResponse{
-			Enabled:   snap.Enabled,
-			Language:  snap.Language,
-			ModelPath: snap.ModelPath,
-			Threads:   snap.Threads,
+			Enabled:          snap.Enabled,
+			Provider:         provider,
+			APIBaseURL:       snap.APIBaseURL,
+			APIKey:           maskApiKey(snap.APIKey),
+			HasApiKey:        strings.TrimSpace(snap.APIKey) != "",
+			Model:            snap.Model,
+			BinaryPath:       snap.BinaryPath,
+			Language:         snap.Language,
+			ModelPath:        snap.ModelPath,
+			Threads:          snap.Threads,
+			SkipOnNoSubtitle: snap.SkipOnNoSubtitle,
 		},
 	})
 }
@@ -906,25 +1037,29 @@ func (h *ConfigHandler) getBilibiliConfig(c *gin.Context) {
 	if cfg.Tid <= 0 {
 		cfg.Tid = def.Tid
 	}
+	if cfg.SubtitleUploadDelayMinutes < 0 {
+		cfg.SubtitleUploadDelayMinutes = def.SubtitleUploadDelayMinutes
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"code":    200,
 		"message": "success",
 		"data": BilibiliConfigResponse{
-			Copyright:           cfg.Copyright,
-			Source:              cfg.Source,
-			NoReprint:           cfg.NoReprint,
-			UseOriginalTitle:    cfg.UseOriginalTitle,
-			UseOriginalDesc:     cfg.UseOriginalDesc,
-			CustomTitleTemplate: cfg.CustomTitleTemplate,
-			CustomDescTemplate:  cfg.CustomDescTemplate,
-			Tid:                 cfg.Tid,
-			Dynamic:             cfg.Dynamic,
-			OpenElec:            cfg.OpenElec,
-			SelectionReserve:    cfg.SelectionReserve,
-			UpSelectionReply:    cfg.UpSelectionReply,
-			UpCloseReply:        cfg.UpCloseReply,
-			UpCloseReward:       cfg.UpCloseReward,
+			Copyright:                  cfg.Copyright,
+			Source:                     cfg.Source,
+			NoReprint:                  cfg.NoReprint,
+			UseOriginalTitle:           cfg.UseOriginalTitle,
+			UseOriginalDesc:            cfg.UseOriginalDesc,
+			CustomTitleTemplate:        cfg.CustomTitleTemplate,
+			CustomDescTemplate:         cfg.CustomDescTemplate,
+			Tid:                        cfg.Tid,
+			Dynamic:                    cfg.Dynamic,
+			OpenElec:                   cfg.OpenElec,
+			SelectionReserve:           cfg.SelectionReserve,
+			UpSelectionReply:           cfg.UpSelectionReply,
+			UpCloseReply:               cfg.UpCloseReply,
+			UpCloseReward:              cfg.UpCloseReward,
+			SubtitleUploadDelayMinutes: cfg.SubtitleUploadDelayMinutes,
 		},
 	})
 }
@@ -965,6 +1100,10 @@ func (h *ConfigHandler) updateBilibiliConfig(c *gin.Context) {
 	}
 	if req.UpCloseReward != nil && *req.UpCloseReward != 0 && *req.UpCloseReward != 1 {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "up_close_reward 仅支持 0 或 1"})
+		return
+	}
+	if req.SubtitleUploadDelayMinutes != nil && *req.SubtitleUploadDelayMinutes < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "subtitle_upload_delay_minutes 不能小于 0"})
 		return
 	}
 
@@ -1017,6 +1156,9 @@ func (h *ConfigHandler) updateBilibiliConfig(c *gin.Context) {
 	if req.UpCloseReward != nil && (*req.UpCloseReward == 0 || *req.UpCloseReward == 1) {
 		cfg.UpCloseReward = *req.UpCloseReward
 	}
+	if req.SubtitleUploadDelayMinutes != nil && *req.SubtitleUploadDelayMinutes >= 0 {
+		cfg.SubtitleUploadDelayMinutes = *req.SubtitleUploadDelayMinutes
+	}
 
 	err := types.SaveConfigLocked(h.App.Config)
 	if err != nil {
@@ -1034,20 +1176,171 @@ func (h *ConfigHandler) updateBilibiliConfig(c *gin.Context) {
 		"code":    200,
 		"message": "B 站投稿默认配置已保存（热生效）",
 		"data": BilibiliConfigResponse{
-			Copyright:           snap.Copyright,
-			Source:              snap.Source,
-			NoReprint:           snap.NoReprint,
-			UseOriginalTitle:    snap.UseOriginalTitle,
-			UseOriginalDesc:     snap.UseOriginalDesc,
-			CustomTitleTemplate: snap.CustomTitleTemplate,
-			CustomDescTemplate:  snap.CustomDescTemplate,
-			Tid:                 snap.Tid,
-			Dynamic:             snap.Dynamic,
-			OpenElec:            snap.OpenElec,
-			SelectionReserve:    snap.SelectionReserve,
-			UpSelectionReply:    snap.UpSelectionReply,
-			UpCloseReply:        snap.UpCloseReply,
-			UpCloseReward:       snap.UpCloseReward,
+			Copyright:                  snap.Copyright,
+			Source:                     snap.Source,
+			NoReprint:                  snap.NoReprint,
+			UseOriginalTitle:           snap.UseOriginalTitle,
+			UseOriginalDesc:            snap.UseOriginalDesc,
+			CustomTitleTemplate:        snap.CustomTitleTemplate,
+			CustomDescTemplate:         snap.CustomDescTemplate,
+			Tid:                        snap.Tid,
+			Dynamic:                    snap.Dynamic,
+			OpenElec:                   snap.OpenElec,
+			SelectionReserve:           snap.SelectionReserve,
+			UpSelectionReply:           snap.UpSelectionReply,
+			UpCloseReply:               snap.UpCloseReply,
+			UpCloseReward:              snap.UpCloseReward,
+			SubtitleUploadDelayMinutes: snap.SubtitleUploadDelayMinutes,
+		},
+	})
+}
+
+func (h *ConfigHandler) listVideosForStorage() []model.SavedVideo {
+	if h == nil || h.App == nil || h.App.DB == nil {
+		return nil
+	}
+	var videos []model.SavedVideo
+	_ = h.App.DB.Find(&videos).Error
+	return videos
+}
+
+func (h *ConfigHandler) getStorageConfigAndUsage(c *gin.Context) {
+	cfg := h.App.Config.GetStorageConfig()
+	usage, err := services.ScanStorageUsage(h.App.Config.FileUpDir, h.listVideosForStorage())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "扫描存储占用失败: " + err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"code":    200,
+		"message": "success",
+		"data": gin.H{
+			"config": cfg,
+			"usage":  usage,
+		},
+	})
+}
+
+func (h *ConfigHandler) updateStorageConfig(c *gin.Context) {
+	var req StorageConfigRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "请求参数错误: " + err.Error()})
+		return
+	}
+	if req.RetentionDays != nil && *req.RetentionDays < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "retention_days 不能小于 0"})
+		return
+	}
+
+	h.App.Config.Lock()
+	if h.App.Config.StorageConfig == nil {
+		def := types.DefaultStorageConfig()
+		h.App.Config.StorageConfig = &def
+	}
+	prev := *h.App.Config.StorageConfig
+	cfg := h.App.Config.StorageConfig
+	if req.AutoCleanTempAudio != nil {
+		cfg.AutoCleanTempAudio = *req.AutoCleanTempAudio
+	}
+	if req.AutoCleanUploadedVideo != nil {
+		cfg.AutoCleanUploadedVideo = *req.AutoCleanUploadedVideo
+	}
+	if req.RetentionDays != nil {
+		cfg.RetentionDays = *req.RetentionDays
+	}
+	err := types.SaveConfigLocked(h.App.Config)
+	if err != nil {
+		*cfg = prev
+	}
+	snap := *cfg
+	h.App.Config.Unlock()
+
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "保存存储配置失败: " + err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code":    200,
+		"message": "存储与清理策略已保存（热生效）",
+		"data":    snap,
+	})
+}
+
+func (h *ConfigHandler) cleanupStorage(c *gin.Context) {
+	var req StorageCleanupRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "请求参数错误: " + err.Error()})
+		return
+	}
+	scope := strings.ToLower(strings.TrimSpace(req.Scope))
+	if scope == "" {
+		scope = "temp"
+	}
+	if scope != "temp" && scope != "uploaded_videos" {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "scope 仅支持 temp 或 uploaded_videos"})
+		return
+	}
+	targetVideoID := strings.TrimSpace(req.VideoID)
+	if targetVideoID != "" && !isSafeVideoID(targetVideoID) {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "无效的 video_id"})
+		return
+	}
+
+	usageBefore, err := services.ScanStorageUsage(h.App.Config.FileUpDir, h.listVideosForStorage())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "扫描存储目录失败: " + err.Error()})
+		return
+	}
+
+	var totalRemoved int
+	var totalFreed int64
+	var skippedVideos []string
+
+	for _, item := range usageBefore.Items {
+		if targetVideoID != "" && item.VideoID != targetVideoID {
+			continue
+		}
+		if scope == "temp" {
+			if !item.CanCleanTemp {
+				if item.TempBytes > 0 {
+					skippedVideos = append(skippedVideos, item.VideoID)
+				}
+				continue
+			}
+			rm, freed, cleanErr := services.CleanTempArtifacts(item.Dir)
+			if cleanErr != nil {
+				skippedVideos = append(skippedVideos, item.VideoID)
+				continue
+			}
+			totalRemoved += rm
+			totalFreed += freed
+		} else {
+			if !item.CanCleanVideo {
+				if item.VideoBytes > 0 {
+					skippedVideos = append(skippedVideos, item.VideoID)
+				}
+				continue
+			}
+			rm, freed, cleanErr := services.CleanVideoFiles(item.Dir)
+			if cleanErr != nil {
+				skippedVideos = append(skippedVideos, item.VideoID)
+				continue
+			}
+			totalRemoved += rm
+			totalFreed += freed
+		}
+	}
+
+	usageAfter, _ := services.ScanStorageUsage(h.App.Config.FileUpDir, h.listVideosForStorage())
+	c.JSON(http.StatusOK, gin.H{
+		"code":    200,
+		"message": fmt.Sprintf("清理完成：删除 %d 个文件，释放 %.2f MB", totalRemoved, float64(totalFreed)/(1024*1024)),
+		"data": gin.H{
+			"removed_files":  totalRemoved,
+			"freed_bytes":    totalFreed,
+			"skipped_videos": skippedVideos,
+			"usage":          usageAfter,
 		},
 	})
 }

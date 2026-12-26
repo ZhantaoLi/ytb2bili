@@ -7,11 +7,15 @@ import { TaskStep, TaskStepStatus, TASK_STEP_STATUS_MAP, TASK_STEP_NAMES } from 
 interface TaskStepListProps {
   steps: TaskStep[];
   onRetryStep: (stepName: string) => Promise<void>;
+  onSkipStep?: (stepName: string) => Promise<void>;
   isRetrying?: boolean;
 }
 
-export default function TaskStepList({ steps, onRetryStep, isRetrying = false }: TaskStepListProps) {
+const SKIPPABLE_STEPS = new Set(['B站必剪转录', '生成字幕', '翻译字幕', '上传字幕到Bilibili']);
+
+export default function TaskStepList({ steps, onRetryStep, onSkipStep, isRetrying = false }: TaskStepListProps) {
   const [retryingStep, setRetryingStep] = useState<string | null>(null);
+  const [skippingStep, setSkippingStep] = useState<string | null>(null);
 
   const getStepIcon = (status: TaskStepStatus) => {
     const className = "w-5 h-5";
@@ -70,6 +74,20 @@ export default function TaskStepList({ steps, onRetryStep, isRetrying = false }:
 
   const canRetryStep = (step: TaskStep) => {
     return step.can_retry && (step.status === 'failed' || step.status === 'skipped');
+  };
+
+  const canSkipStep = (step: TaskStep) => {
+    return Boolean(onSkipStep) && SKIPPABLE_STEPS.has(step.step_name) && (step.status === 'failed' || step.status === 'pending');
+  };
+
+  const handleSkip = async (stepName: string) => {
+    if (!onSkipStep || skippingStep || retryingStep || isRetrying) return;
+    setSkippingStep(stepName);
+    try {
+      await onSkipStep(stepName);
+    } finally {
+      setSkippingStep(null);
+    }
   };
 
   // 按步骤顺序排序
@@ -137,6 +155,13 @@ export default function TaskStepList({ steps, onRetryStep, isRetrying = false }:
                       </div>
                     )}
 
+                    {/* 跳过原因 */}
+                    {step.status === 'skipped' && (step as TaskStep & { skip_reason?: string }).skip_reason && (
+                      <div className="mt-2 p-2 bg-amber-50 border border-amber-200 rounded text-xs text-amber-800">
+                        已跳过：{(step as TaskStep & { skip_reason?: string }).skip_reason}
+                      </div>
+                    )}
+
                     {/* 结果信息 */}
                     {step.result_data && step.status === 'completed' && (
                       <div className="mt-2 text-xs text-gray-600">
@@ -155,8 +180,17 @@ export default function TaskStepList({ steps, onRetryStep, isRetrying = false }:
                   </div>
                 </div>
 
-                {/* 重试按钮 */}
-                <div className="flex-shrink-0 ml-4">
+                {/* 操作按钮 */}
+                <div className="flex-shrink-0 ml-4 flex items-center gap-2">
+                  {canSkipStep(step) && (
+                    <button
+                      onClick={() => handleSkip(step.step_name)}
+                      disabled={skippingStep !== null || retryingStep !== null}
+                      className="inline-flex items-center px-3 py-1.5 border border-amber-300 shadow-sm text-xs font-medium rounded text-amber-800 bg-amber-50 hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      {skippingStep === step.step_name ? '跳过中...' : '跳过并继续'}
+                    </button>
+                  )}
                   {canRetryStep(step) && (
                     <button
                       onClick={() => handleRetry(step.step_name)}

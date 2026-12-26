@@ -141,7 +141,25 @@ func (t *DownloadVideo) Execute(taskCtx map[string]interface{}) bool {
 		return false
 	}
 
-	// 3. 尝试下载（先用代理，失败后不用代理重试）
+	// 3. 下载前先执行轻量级元信息/字幕预检并缓存 probe.json（避免耗时下载后才发现无字幕或重复调用 yt-dlp）
+	var cachedProbe *VideoProbeInfo
+	if existingProbe, probeErr := LoadVideoProbe(t.StateManager.CurrentDir); probeErr == nil && existingProbe != nil {
+		cachedProbe = existingProbe
+	} else {
+		if probeInfo, probeErr := t.ProbeURL(ytdlpPath, t.getVideoURL()); probeErr == nil && probeInfo != nil {
+			cachedProbe = probeInfo
+			if saveErr := SaveVideoProbe(t.StateManager.CurrentDir, probeInfo); saveErr != nil {
+				t.App.Logger.Warnf("⚠️ 保存 probe.json 失败: %v", saveErr)
+			}
+		} else if probeErr != nil {
+			t.App.Logger.Warnf("⚠️ 下载前预检元信息失败（将继续下载）: %v", probeErr)
+		}
+	}
+	if cachedProbe != nil {
+		t.applyProbeMetadata(cachedProbe, taskCtx)
+	}
+
+	// 4. 尝试下载（先用代理，失败后不用代理重试）
 	videoURL := t.getVideoURL()
 	proxyCfg := t.App.Config.GetProxyConfig()
 	useProxy := proxyCfg.UseProxy && proxyCfg.ProxyHost != ""
@@ -295,29 +313,34 @@ func (t *DownloadVideo) executeDownload(ytdlpPath, videoURL string, useProxy boo
 	context["downloaded_file"] = downloadedFile
 	t.App.Logger.Infof("✓ 视频下载成功: %s", downloadedFile)
 
-	// 12. 获取视频元数据（标题、描述等）
-	t.App.Logger.Info("📋 获取视频元数据...")
-	metadata, err := t.getVideoMetadata(ytdlpPath)
-	if err != nil {
-		t.App.Logger.Warnf("⚠️ 获取视频元数据失败: %v，将使用默认值", err)
+	// 12. 复用下载前缓存的 probe.json 元数据；仅在预检缺失时回退再次调用 yt-dlp
+	if cachedProbe, err := LoadVideoProbe(t.StateManager.CurrentDir); err == nil && cachedProbe != nil && strings.TrimSpace(cachedProbe.Title) != "" {
+		t.App.Logger.Info("📋 复用下载前预检缓存的 probe.json 元数据（跳过重复 yt-dlp 调用）")
+		t.applyProbeMetadata(cachedProbe, context)
 	} else {
-		context["original_title"] = metadata.Title
-		context["original_description"] = metadata.Description
-		t.App.Logger.Infof("✓ 原始标题: %s", metadata.Title)
-		if metadata.Description != "" {
-			t.App.Logger.Infof("✓ 原始描述: %s", t.truncateString(metadata.Description, 100))
-		}
+		t.App.Logger.Info("📋 获取视频元数据...")
+		metadata, err := t.getVideoMetadata(ytdlpPath)
+		if err != nil {
+			t.App.Logger.Warnf("⚠️ 获取视频元数据失败: %v，将使用默认值", err)
+		} else {
+			context["original_title"] = metadata.Title
+			context["original_description"] = metadata.Description
+			t.App.Logger.Infof("✓ 原始标题: %s", metadata.Title)
+			if metadata.Description != "" {
+				t.App.Logger.Infof("✓ 原始描述: %s", t.truncateString(metadata.Description, 100))
+			}
 
-		// 保存到数据库
-		if t.SavedVideoService != nil {
-			savedVideo, err := t.SavedVideoService.GetVideoByVideoID(t.StateManager.VideoID)
-			if err == nil {
-				savedVideo.Title = metadata.Title
-				savedVideo.Description = metadata.Description
-				if err := t.SavedVideoService.UpdateVideo(savedVideo); err != nil {
-					t.App.Logger.Errorf("❌ 保存原始元数据到数据库失败: %v", err)
-				} else {
-					t.App.Logger.Info("✅ 原始元数据已保存到数据库")
+			// 保存到数据库
+			if t.SavedVideoService != nil {
+				savedVideo, err := t.SavedVideoService.GetVideoByVideoID(t.StateManager.VideoID)
+				if err == nil {
+					savedVideo.Title = metadata.Title
+					savedVideo.Description = metadata.Description
+					if err := t.SavedVideoService.UpdateVideo(savedVideo); err != nil {
+						t.App.Logger.Errorf("❌ 保存原始元数据到数据库失败: %v", err)
+					} else {
+						t.App.Logger.Info("✅ 原始元数据已保存到数据库")
+					}
 				}
 			}
 		}
@@ -441,16 +464,30 @@ func runCommandWithTimeout(command []string, workDir string, timeout time.Durati
 type executableLookPath = utils.ExecutableLookPath
 
 func (t *DownloadVideo) buildYtDlpAuthAttempts() ([]ytDlpAuthAttempt, func()) {
+	configuredFallback := "auto"
+	if t.App != nil && t.App.Config != nil {
+		configuredFallback = t.App.Config.GetCookieFallbackBrowser()
+	}
+	fallbackBrowser, hasFallback := utils.DetectAvailableCookieBrowser(configuredFallback)
+
 	cookiesPath := t.findLatestCookiesFile()
 	if cookiesPath == "" {
-		t.App.Logger.Info("🍪 未找到 cookies 文件，尝试从 Chrome 读取 cookies")
-		return buildYtDlpAuthAttemptsFromCookies(""), func() {}
+		if hasFallback {
+			t.App.Logger.Infof("🍪 未找到 cookies 文件，回退使用 %s 浏览器 cookies", fallbackBrowser)
+		} else {
+			t.App.Logger.Info("🍪 未找到 cookies 文件且当前主机无可用浏览器回退，使用无 cookies 直连")
+		}
+		return buildYtDlpAuthAttemptsFromCookiesWithBrowser("", fallbackBrowser), func() {}
 	}
 
 	usablePath, cleanup, format, err := utils.PrepareYtDlpCookiesFile(cookiesPath)
 	if err != nil {
-		t.App.Logger.Warnf("⚠️ cookies 文件不可用，已跳过并回退到浏览器 cookies: %v", err)
-		return buildYtDlpAuthAttemptsFromCookies(""), func() {}
+		if hasFallback {
+			t.App.Logger.Warnf("⚠️ cookies 文件不可用，已跳过并回退到 %s 浏览器 cookies: %v", fallbackBrowser, err)
+		} else {
+			t.App.Logger.Warnf("⚠️ cookies 文件不可用，已跳过并改用无 cookies 直连: %v", err)
+		}
+		return buildYtDlpAuthAttemptsFromCookiesWithBrowser("", fallbackBrowser), func() {}
 	}
 
 	if format == "header" {
@@ -458,27 +495,35 @@ func (t *DownloadVideo) buildYtDlpAuthAttempts() ([]ytDlpAuthAttempt, func()) {
 	} else {
 		t.App.Logger.Infof("🍪 使用 Cookies 文件: %s", usablePath)
 	}
-	return buildYtDlpAuthAttemptsFromCookies(usablePath), cleanup
+	return buildYtDlpAuthAttemptsFromCookiesWithBrowser(usablePath, fallbackBrowser), cleanup
 }
 
 func buildYtDlpAuthAttemptsFromCookies(cookiesPath string) []ytDlpAuthAttempt {
-	if cookiesPath == "" {
-		return []ytDlpAuthAttempt{{
-			label: "Chrome 浏览器 cookies",
-			args:  []string{"--cookies-from-browser", "chrome"},
-		}}
-	}
+	return buildYtDlpAuthAttemptsFromCookiesWithBrowser(cookiesPath, "chrome")
+}
 
-	return []ytDlpAuthAttempt{
-		{
+func buildYtDlpAuthAttemptsFromCookiesWithBrowser(cookiesPath, fallbackBrowser string) []ytDlpAuthAttempt {
+	fallbackBrowser = strings.TrimSpace(fallbackBrowser)
+	var attempts []ytDlpAuthAttempt
+	if cookiesPath != "" {
+		attempts = append(attempts, ytDlpAuthAttempt{
 			label: "用户提交的 cookies 文件",
 			args:  []string{"--cookies", cookiesPath},
-		},
-		{
-			label: "Chrome 浏览器 cookies",
-			args:  []string{"--cookies-from-browser", "chrome"},
-		},
+		})
 	}
+	if fallbackBrowser != "" {
+		attempts = append(attempts, ytDlpAuthAttempt{
+			label: fmt.Sprintf("%s 浏览器 cookies", fallbackBrowser),
+			args:  []string{"--cookies-from-browser", fallbackBrowser},
+		})
+	}
+	if len(attempts) == 0 {
+		attempts = append(attempts, ytDlpAuthAttempt{
+			label: "无 cookies 直连",
+			args:  nil,
+		})
+	}
+	return attempts
 }
 
 func appendYtDlpRuntimeArgs(args []string, lookPath executableLookPath) []string {
@@ -690,6 +735,124 @@ func (t *DownloadVideo) runMetadataCommand(ytdlpPath, videoURL string, useProxy 
 		return nil, fmt.Errorf("获取元数据失败: %v: %s", err, strings.TrimSpace(string(output)))
 	}
 	return output, nil
+}
+
+// ProbeURL 使用 yt-dlp --dump-json --skip-download 快速预检视频元信息与可用字幕（带代理与认证回退）。
+func (t *DownloadVideo) ProbeURL(ytdlpPath, videoURL string) (*VideoProbeInfo, error) {
+	if strings.TrimSpace(ytdlpPath) == "" {
+		var err error
+		ytdlpPath, err = t.findYtDlp()
+		if err != nil {
+			return nil, err
+		}
+	}
+	authAttempts, cleanupCookies := t.buildYtDlpAuthAttempts()
+	defer cleanupCookies()
+
+	proxyCfg := t.App.Config.GetProxyConfig()
+	useProxy := proxyCfg.UseProxy && proxyCfg.ProxyHost != ""
+
+	var lastErr error
+	for i, authAttempt := range authAttempts {
+		output, err := t.runProbeCommand(ytdlpPath, videoURL, useProxy, authAttempt)
+		if err == nil {
+			info, parseErr := ParseYtDlpProbeJSON(output)
+			if parseErr == nil {
+				if info.URL == "" {
+					info.URL = videoURL
+				}
+				return info, nil
+			}
+			lastErr = parseErr
+			continue
+		}
+		lastErr = err
+
+		if isYouTubeAuthChallenge([]string{err.Error()}) && i+1 < len(authAttempts) {
+			t.App.Logger.Warn("⚠️ 当前 cookies 预检失败，自动切换到下一种认证方式重试")
+			continue
+		}
+
+		if useProxy {
+			t.App.Logger.Warn("⚠️ 使用代理预检失败，尝试不使用代理...")
+			output, err = t.runProbeCommand(ytdlpPath, videoURL, false, authAttempt)
+			if err == nil {
+				info, parseErr := ParseYtDlpProbeJSON(output)
+				if parseErr == nil {
+					if info.URL == "" {
+						info.URL = videoURL
+					}
+					return info, nil
+				}
+				lastErr = parseErr
+			} else {
+				lastErr = err
+			}
+		}
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("视频预检失败")
+}
+
+func (t *DownloadVideo) runProbeCommand(ytdlpPath, videoURL string, useProxy bool, authAttempt ytDlpAuthAttempt) ([]byte, error) {
+	args := []string{"--dump-json", "--skip-download", "--ignore-no-formats-error"}
+	args = append(args, authAttempt.args...)
+	args = appendYtDlpRuntimeArgs(args, exec.LookPath)
+
+	proxyCfg := t.App.Config.GetProxyConfig()
+	if useProxy && proxyCfg.UseProxy && proxyCfg.ProxyHost != "" {
+		args = append(args, "--proxy", proxyCfg.ProxyHost)
+	}
+	args = append(args, "--", videoURL)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ytdlpPath, args...)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("视频预检超时")
+		}
+		return nil, fmt.Errorf("视频预检失败: %v: %s", err, strings.TrimSpace(string(output)))
+	}
+	return output, nil
+}
+
+func (t *DownloadVideo) applyProbeMetadata(info *VideoProbeInfo, taskCtx map[string]interface{}) {
+	if info == nil {
+		return
+	}
+	if taskCtx != nil {
+		if info.Title != "" {
+			taskCtx["original_title"] = info.Title
+		}
+		if info.Description != "" {
+			taskCtx["original_description"] = info.Description
+		}
+		if len(info.Tags) > 0 {
+			taskCtx["original_tags"] = info.Tags
+		}
+		taskCtx["probe_info"] = map[string]interface{}{
+			"duration":         info.Duration,
+			"language":         info.Language,
+			"filesize_approx":  info.FilesizeApprox,
+			"manual_subtitles": info.ManualSubtitles,
+			"auto_subtitles":   info.AutoSubtitles,
+		}
+	}
+	if t.SavedVideoService != nil && t.StateManager != nil && strings.TrimSpace(info.Title) != "" {
+		if savedVideo, err := t.SavedVideoService.GetVideoByVideoID(t.StateManager.VideoID); err == nil && savedVideo != nil {
+			savedVideo.Title = info.Title
+			if info.Description != "" {
+				savedVideo.Description = info.Description
+			}
+			if err := t.SavedVideoService.UpdateVideo(savedVideo); err != nil {
+				t.App.Logger.Warnf("⚠️ 保存预检元数据到数据库失败: %v", err)
+			}
+		}
+	}
 }
 
 // truncateString 截断字符串用于日志显示

@@ -141,6 +141,22 @@ func (g *GenerateMetadata) executeWithFreeFallback(context map[string]interface{
 		}
 	}
 
+	// 优先从下载前缓存的 probe.json 补充原始 tags（及缺失的标题/简介）
+	if probe, err := LoadVideoProbe(g.StateManager.CurrentDir); err == nil && probe != nil {
+		if len(probe.Tags) > 0 {
+			metadata.Tags = append([]string(nil), probe.Tags...)
+			hasSourceMetadata = true
+		}
+		if (metadata.Title == "" || metadata.Title == g.StateManager.VideoID) && strings.TrimSpace(probe.Title) != "" {
+			metadata.Title = strings.TrimSpace(probe.Title)
+			hasSourceMetadata = true
+		}
+		if (metadata.Description == "" || metadata.Description == "自动上传的视频") && strings.TrimSpace(probe.Description) != "" {
+			metadata.Description = strings.TrimSpace(probe.Description)
+			hasSourceMetadata = true
+		}
+	}
+
 	if hasSourceMetadata {
 		metadata = g.localizeMetadataForBilibili(metadata)
 	}
@@ -161,7 +177,9 @@ func (g *GenerateMetadata) localizeMetadataForBilibili(metadata *VideoMetadata) 
 	translator := &TranslateSubtitle{App: g.App}
 
 	localized.Title = g.translateMetadataText(translator, localized.Title, "标题")
-	localized.Description = g.translateMetadataText(translator, cleanMetadataDescriptionForTranslation(localized.Description), "简介")
+	cleanedDesc := cleanMetadataDescriptionForTranslation(localized.Description)
+	translatedDesc := g.translateMetadataText(translator, cleanedDesc, "简介")
+	localized.Description = deduplicateMetadataDescription(translatedDesc)
 	localized.Tags = g.localizeMetadataTags(translator, metadata)
 
 	if strings.TrimSpace(localized.Title) == "" {
@@ -196,7 +214,7 @@ func (g *GenerateMetadata) translateMetadataText(translator *TranslateSubtitle, 
 
 func (g *GenerateMetadata) localizeMetadataTags(translator *TranslateSubtitle, metadata *VideoMetadata) []string {
 	candidates := metadataTagCandidates(metadata)
-	tags := make([]string, 0, 5)
+	tags := make([]string, 0, 8)
 	seen := map[string]struct{}{}
 
 	for _, candidate := range candidates {
@@ -209,15 +227,16 @@ func (g *GenerateMetadata) localizeMetadataTags(translator *TranslateSubtitle, m
 
 		for _, tag := range splitMetadataTags(tagText) {
 			tag = normalizeMetadataTag(tag)
-			if tag == "" {
+			if !isUsableMetadataTag(tag) {
 				continue
 			}
-			if _, exists := seen[tag]; exists {
+			lowerKey := strings.ToLower(tag)
+			if _, exists := seen[lowerKey]; exists {
 				continue
 			}
-			seen[tag] = struct{}{}
+			seen[lowerKey] = struct{}{}
 			tags = append(tags, tag)
-			if len(tags) >= 5 {
+			if len(tags) >= 8 {
 				return tags
 			}
 		}
@@ -229,31 +248,217 @@ func (g *GenerateMetadata) localizeMetadataTags(translator *TranslateSubtitle, m
 	return tags
 }
 
+var metadataTagStopwords = map[string]struct{}{
+	"the": {}, "and": {}, "for": {}, "with": {}, "from": {}, "this": {}, "that": {},
+	"you": {}, "your": {}, "how": {}, "why": {}, "what": {}, "when": {}, "where": {},
+	"video": {}, "videos": {}, "official": {}, "full": {}, "new": {}, "best": {},
+	"part": {}, "ep": {}, "episode": {}, "hd": {}, "4k": {}, "1080p": {}, "60fps": {},
+	"vs": {}, "in": {}, "on": {}, "at": {}, "to": {}, "of": {}, "by": {}, "is": {}, "are": {},
+	"视频": {}, "高清": {}, "完整版": {}, "合集": {},
+}
+
+func isUsableMetadataTag(tag string) bool {
+	if tag == "" || tag == "视频" {
+		return false
+	}
+	lower := strings.ToLower(tag)
+	if strings.HasPrefix(lower, "http") || strings.Contains(lower, "://") || strings.Contains(lower, "www.") {
+		return false
+	}
+	if isNumber(tag) {
+		return false
+	}
+	if _, stop := metadataTagStopwords[lower]; stop {
+		return false
+	}
+	runes := []rune(tag)
+	if len(runes) < 2 || len(runes) > 20 {
+		return false
+	}
+	return true
+}
+
+func extractTitleKeywordTags(title string) []string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return nil
+	}
+	// 先按常见标题分隔符分段
+	segments := strings.FieldsFunc(title, func(r rune) bool {
+		switch r {
+		case '|', '-', '—', '–', '_', '/', '\\', ':', '：', '[', ']', '【', '】', '(', ')', '（', '）', ',', '，', '。', '!', '！', '?', '？', '·', '•':
+			return true
+		default:
+			return false
+		}
+	})
+	var out []string
+	seen := map[string]struct{}{}
+	add := func(raw string) {
+		cleaned := strings.TrimSpace(raw)
+		if cleaned == "" {
+			return
+		}
+		if len([]rune(cleaned)) > 20 {
+			// 长段拆分为词组
+			for _, w := range strings.Fields(cleaned) {
+				norm := normalizeMetadataTag(w)
+				if !isUsableMetadataTag(norm) {
+					continue
+				}
+				k := strings.ToLower(norm)
+				if _, ok := seen[k]; !ok {
+					seen[k] = struct{}{}
+					out = append(out, norm)
+				}
+			}
+			return
+		}
+		norm := normalizeMetadataTag(cleaned)
+		if !isUsableMetadataTag(norm) {
+			return
+		}
+		k := strings.ToLower(norm)
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			out = append(out, norm)
+		}
+	}
+	for _, seg := range segments {
+		add(seg)
+	}
+	return out
+}
+
 func metadataTagCandidates(metadata *VideoMetadata) []string {
 	if metadata == nil {
 		return nil
 	}
 
 	var candidates []string
-	for _, tag := range metadata.Tags {
-		tag = normalizeMetadataTag(tag)
-		if tag != "" && tag != "视频" {
-			candidates = append(candidates, tag)
+	seen := map[string]struct{}{}
+	addCandidate := func(raw string) {
+		tag := normalizeMetadataTag(raw)
+		if !isUsableMetadataTag(tag) {
+			return
 		}
+		k := strings.ToLower(tag)
+		if _, exists := seen[k]; exists {
+			return
+		}
+		seen[k] = struct{}{}
+		candidates = append(candidates, tag)
 	}
 
+	// 1. 优先采集 yt-dlp 原始 tags
+	for _, tag := range metadata.Tags {
+		addCandidate(tag)
+	}
+
+	// 2. 其次采集标题与简介中的 #hashtag
 	for _, text := range []string{metadata.Title, metadata.Description} {
 		for _, match := range metadataHashtagPattern.FindAllStringSubmatch(text, -1) {
 			if len(match) > 1 {
-				tag := normalizeMetadataTag(match[1])
-				if tag != "" && tag != "视频" {
-					candidates = append(candidates, tag)
-				}
+				addCandidate(match[1])
 			}
 		}
 	}
 
+	// 3. 若仍不足，从标题提取有意义的关键词短语
+	if len(candidates) < 5 {
+		for _, kw := range extractTitleKeywordTags(metadata.Title) {
+			addCandidate(kw)
+		}
+	}
+
 	return candidates
+}
+
+// deduplicateMetadataDescription 去除双语原简介翻译后产生的重复/高度相似中文段落，并控制长度在 B 站限制内。
+func deduplicateMetadataDescription(desc string) string {
+	desc = strings.ReplaceAll(desc, "\r\n", "\n")
+	desc = strings.TrimSpace(desc)
+	if desc == "" {
+		return ""
+	}
+
+	rawLines := strings.Split(desc, "\n")
+	var kept []string
+	var keptNorms []string
+
+	for _, line := range rawLines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			if len(kept) > 0 && kept[len(kept)-1] != "" {
+				kept = append(kept, "")
+			}
+			continue
+		}
+		norm := normalizeParagraphForDedup(trimmed)
+		if norm == "" {
+			kept = append(kept, trimmed)
+			continue
+		}
+
+		isDup := false
+		for _, prevNorm := range keptNorms {
+			if norm == prevNorm {
+				isDup = true
+				break
+			}
+			if len([]rune(norm)) >= 12 && len([]rune(prevNorm)) >= 12 && bigramDiceSimilarity(norm, prevNorm) >= 0.72 {
+				isDup = true
+				break
+			}
+		}
+		if isDup {
+			continue
+		}
+		kept = append(kept, trimmed)
+		keptNorms = append(keptNorms, norm)
+	}
+
+	result := strings.TrimSpace(strings.Join(kept, "\n"))
+	const maxDescRunes = 1600
+	if runes := []rune(result); len(runes) > maxDescRunes {
+		result = strings.TrimSpace(string(runes[:maxDescRunes]))
+	}
+	return result
+}
+
+func normalizeParagraphForDedup(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func bigramDiceSimilarity(a, b string) float64 {
+	ra := []rune(a)
+	rb := []rune(b)
+	if len(ra) < 2 || len(rb) < 2 {
+		if a == b {
+			return 1
+		}
+		return 0
+	}
+	gramsA := make(map[string]int, len(ra)-1)
+	for i := 0; i < len(ra)-1; i++ {
+		gramsA[string(ra[i:i+2])]++
+	}
+	intersection := 0
+	totalB := len(rb) - 1
+	for i := 0; i < totalB; i++ {
+		g := string(rb[i : i+2])
+		if gramsA[g] > 0 {
+			intersection++
+			gramsA[g]--
+		}
+	}
+	return (2.0 * float64(intersection)) / float64((len(ra)-1)+totalB)
 }
 
 func cleanMetadataDescriptionForTranslation(description string) string {
@@ -353,11 +558,8 @@ func (g *GenerateMetadata) executeWithDeepSeek(context map[string]interface{}) b
 	// 1. 检查中文字幕文件是否存在
 	zhSRTPath := filepath.Join(g.StateManager.CurrentDir, "zh.srt")
 	if _, err := os.Stat(zhSRTPath); os.IsNotExist(err) {
-		g.App.Logger.Warn("⚠️  中文字幕文件不存在，使用默认标题和描述")
-		// 使用默认值
-		context["video_title"] = g.StateManager.VideoID
-		context["video_description"] = fmt.Sprintf("包含字幕的视频")
-		return true // 没有字幕文件不算失败
+		g.App.Logger.Warn("⚠️  中文字幕文件不存在，回退到免费元数据模式（基于原标题/简介/预检标签）")
+		return g.executeWithFreeFallback(context)
 	}
 
 	// 2. 读取中文字幕内容

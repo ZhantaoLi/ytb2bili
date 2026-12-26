@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/ZhantaoLi/ytb2bili/internal/chain_task/handlers"
 	"github.com/ZhantaoLi/ytb2bili/internal/core"
 	"github.com/ZhantaoLi/ytb2bili/pkg/auth"
 	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
@@ -43,7 +44,20 @@ type SaveVideoRequest struct {
 	PlaylistID    string                     `json:"playlistId"`
 	Timestamp     string                     `json:"timestamp"`
 	SavedAt       string                     `json:"savedAt"`
-	Meta          string                     `json:"meta"` // 加密的 cookies 数据
+	Meta          string                     `json:"meta"`          // 加密的 cookies 数据
+	SkipSubtitles bool                       `json:"skipSubtitles"` // 是否跳过字幕/ASR 与翻译直接准备视频与封面
+}
+
+func (h *SubtitleHandler) logInfof(format string, args ...interface{}) {
+	if h != nil && h.App != nil && h.App.Logger != nil {
+		h.App.Logger.Infof(format, args...)
+	}
+}
+
+func (h *SubtitleHandler) logWarnf(format string, args ...interface{}) {
+	if h != nil && h.App != nil && h.App.Logger != nil {
+		h.App.Logger.Warnf(format, args...)
+	}
 }
 
 // Cookie 结构体（兼容 Chrome cookies API）
@@ -71,22 +85,17 @@ func (h *SubtitleHandler) saveVideoSubtitles(c *gin.Context) {
 		return
 	}
 
-	fmt.Println("========================================")
-	fmt.Println("📥 用户调用保存视频接口")
-	fmt.Printf("🔗 URL: %s\n", req.URL)
-	fmt.Printf("📺 标题: %s\n", req.Title)
-	fmt.Printf("🎬 操作类型: %s\n", req.OperationType)
-	fmt.Println("========================================")
+	h.logInfof("📥 用户调用保存视频接口: url=%s title=%s op=%s skipSubtitles=%v", req.URL, req.Title, req.OperationType, req.SkipSubtitles)
 
 	// 从 context 获取解密后的 cookies（由 DecryptCookies 中间件解密）
 	if cookiesStr, exists := c.Get("decryptedCookies"); exists {
 		if cookies, ok := cookiesStr.(string); ok && cookies != "" {
 			// 保存 cookies 到文件
 			if err := h.saveCookiesToFile(cookies); err != nil {
-				fmt.Printf("⚠️ 保存 cookies 文件失败: %v\n", err)
+				h.logWarnf("⚠️ 保存 cookies 文件失败: %v", err)
 				// 不阻止视频保存流程，只记录警告
 			} else {
-				fmt.Printf("✅ Cookies 已保存到文件\n")
+				h.logInfof("✅ Cookies 已保存到文件")
 			}
 		}
 	}
@@ -105,7 +114,7 @@ func (h *SubtitleHandler) saveVideoSubtitles(c *gin.Context) {
 		})
 		return
 	}
-	fmt.Println("Extracted videoId:", videoID)
+	h.logInfof("Extracted videoId: %s", videoID)
 
 	// 将字幕数组转换为JSON字符串
 	subtitlesJSON, err := json.Marshal(req.Subtitles)
@@ -119,15 +128,7 @@ func (h *SubtitleHandler) saveVideoSubtitles(c *gin.Context) {
 
 	// 检查字幕数据大小
 	subtitlesJSONStr := string(subtitlesJSON)
-	fmt.Printf("字幕数据长度: %d 字符\n", len(subtitlesJSONStr))
-	fmt.Printf("字幕条目数量: %d\n", len(req.Subtitles))
-
-	// 如果数据太大，截断前100个字符用于调试
-	if len(subtitlesJSONStr) > 100 {
-		fmt.Printf("字幕数据前100字符: %s...\n", subtitlesJSONStr[:100])
-	} else {
-		fmt.Printf("字幕数据: %s\n", subtitlesJSONStr)
-	}
+	h.logInfof("字幕条目数量: %d (json len=%d)", len(req.Subtitles), len(subtitlesJSONStr))
 
 	// 检查是否已存在相同的 videoId（包括已删除的记录）
 	var existingVideo model.SavedVideo
@@ -161,7 +162,7 @@ func (h *SubtitleHandler) saveVideoSubtitles(c *gin.Context) {
 
 		// 更新到数据库（使用 Unscoped 以便更新已删除的记录）
 		if err := h.App.DB.Unscoped().Save(&existingVideo).Error; err != nil {
-			fmt.Printf("更新视频失败，字幕数据长度: %d\n", len(subtitlesJSONStr))
+			h.logWarnf("更新视频失败，字幕数据长度: %d", len(subtitlesJSONStr))
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"success": false,
 				"message": "Failed to update video: " + err.Error(),
@@ -171,7 +172,7 @@ func (h *SubtitleHandler) saveVideoSubtitles(c *gin.Context) {
 		savedVideo = &existingVideo
 
 		if wasDeleted {
-			fmt.Printf("✅ 恢复已删除的视频: %s\n", videoID)
+			h.logInfof("✅ 恢复已删除的视频: %s", videoID)
 		}
 	} else if err == gorm.ErrRecordNotFound {
 		// 记录不存在，创建新记录
@@ -190,7 +191,7 @@ func (h *SubtitleHandler) saveVideoSubtitles(c *gin.Context) {
 
 		// 保存到数据库
 		if err := h.App.DB.Create(savedVideo).Error; err != nil {
-			fmt.Printf("创建视频失败，字幕数据长度: %d\n", len(subtitlesJSONStr))
+			h.logWarnf("创建视频失败，字幕数据长度: %d", len(subtitlesJSONStr))
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"success": false,
 				"message": "Failed to save video: " + err.Error(),
@@ -204,6 +205,23 @@ func (h *SubtitleHandler) saveVideoSubtitles(c *gin.Context) {
 			"message": "Database error: " + err.Error(),
 		})
 		return
+	}
+
+	// 若用户勾选了「跳过字幕直接准备」，写入单视频 upload_config.json 供任务链生效
+	if req.SkipSubtitles && h.App != nil && h.App.Config != nil && strings.TrimSpace(h.App.Config.FileUpDir) != "" {
+		baseDir, absErr := filepath.Abs(h.App.Config.FileUpDir)
+		if absErr != nil {
+			baseDir = h.App.Config.FileUpDir
+		}
+		dateStr := savedVideo.CreatedAt.Format("2006-01-02")
+		videoDir := filepath.Join(baseDir, dateStr, savedVideo.VideoID)
+		skipTrue := true
+		if mergeErr := handlers.MergeVideoUploadConfigOverride(videoDir, func(cfg *handlers.VideoUploadConfigOverride) {
+			cfg.SkipSubtitles = &skipTrue
+			cfg.SkipSubtitleUpload = &skipTrue
+		}); mergeErr != nil {
+			h.logWarnf("⚠️ 写入跳过字幕配置失败: %v", mergeErr)
+		}
 	}
 
 	// 计算字幕数量
@@ -278,7 +296,7 @@ func (h *SubtitleHandler) saveCookiesToFile(cookiesStr string) error {
 		return fmt.Errorf("收紧 cookies 文件权限失败: %w", err)
 	}
 
-	fmt.Printf("📁 Cookies 文件已保存: %s\n", filepath)
+	h.logInfof("📁 Cookies 文件已保存: %s", filepath)
 
 	// 清理旧文件（保留最近 10 个）
 	h.cleanupOldCookiesFiles(cookiesDir, 10)
@@ -330,7 +348,7 @@ func (h *SubtitleHandler) convertToNetscapeFormat(cookiesStr string) (string, er
 	// 尝试解析为 JSON 数组
 	if err := json.Unmarshal([]byte(cookiesStr), &cookies); err != nil {
 		// 解析失败，尝试 fallback 格式（name=value 格式）
-		fmt.Printf("⚠️ JSON 解析失败，尝试 fallback 格式: %v\n", err)
+		h.logWarnf("⚠️ JSON 解析失败，尝试 fallback 格式: %v", err)
 
 		// 简单的 fallback：直接使用原始字符串
 		// 假设格式可能是 "name=value; name2=value2"
@@ -441,7 +459,7 @@ func (h *SubtitleHandler) cleanupOldCookiesFiles(dir string, keepCount int) {
 	// 读取目录
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		fmt.Printf("⚠️ 读取 cookies 目录失败: %v\n", err)
+		h.logWarnf("⚠️ 读取 cookies 目录失败: %v", err)
 		return
 	}
 
@@ -473,9 +491,9 @@ func (h *SubtitleHandler) cleanupOldCookiesFiles(dir string, keepCount int) {
 	for i := 0; i < deleteCount; i++ {
 		filePath := filepath.Join(dir, cookiesFiles[i].Name())
 		if err := os.Remove(filePath); err != nil {
-			fmt.Printf("⚠️ 删除旧 cookies 文件失败: %s, error: %v\n", filePath, err)
+			h.logWarnf("⚠️ 删除旧 cookies 文件失败: %s, error: %v", filePath, err)
 		} else {
-			fmt.Printf("🗑️  已删除旧 cookies 文件: %s\n", cookiesFiles[i].Name())
+			h.logInfof("🗑️  已删除旧 cookies 文件: %s", cookiesFiles[i].Name())
 		}
 	}
 }

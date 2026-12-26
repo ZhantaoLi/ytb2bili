@@ -91,6 +91,15 @@ func (t *TranslateSubtitle) Execute(context map[string]interface{}) bool {
 	t.App.Logger.Infof("开始翻译字幕: VideoID=%s", t.StateManager.VideoID)
 	t.App.Logger.Info("========================================")
 
+	// 0. 若单视频显式跳过字幕，或上游字幕步骤已跳过，则翻译步骤自动跳过（不阻断任务链）
+	if t.shouldSkipBecauseNoSubtitle(context) {
+		reason := "上游字幕步骤已跳过或未生成源字幕，跳过字幕翻译"
+		t.App.Logger.Infof("⏭️  %s (VideoID=%s)", reason, t.StateManager.VideoID)
+		context["step_skipped"] = true
+		context["skip_reason"] = reason
+		return true
+	}
+
 	// 1. 检查英文字幕文件是否存在（由 GenerateSubtitles/Bcut 任务生成）
 	enSRTPath, err := t.findSourceSRTPath()
 	if err != nil {
@@ -211,6 +220,44 @@ func (t *TranslateSubtitle) Execute(context map[string]interface{}) bool {
 	t.App.Logger.Info("========================================")
 
 	return true
+}
+
+func (t *TranslateSubtitle) shouldSkipBecauseNoSubtitle(taskCtx map[string]interface{}) bool {
+	if t == nil || t.StateManager == nil {
+		return false
+	}
+	// 如果已经存在源字幕文件，则照常翻译
+	if _, err := t.findSourceSRTPath(); err == nil {
+		return false
+	}
+	if override, err := LoadVideoUploadConfigOverride(t.StateManager.CurrentDir); err == nil && override != nil && override.SkipSubtitles != nil && *override.SkipSubtitles {
+		return true
+	}
+	if skipped, ok := taskCtx["step_skipped"].(bool); ok && skipped {
+		return true
+	}
+	if t.DB != nil && strings.TrimSpace(t.StateManager.VideoID) != "" {
+		var count int64
+		if err := t.DB.Table("tb_task_steps").
+			Where("video_id = ? AND step_name IN ? AND status = ?",
+				t.StateManager.VideoID,
+				[]string{"B站必剪转录", "生成字幕"},
+				"skipped",
+			).Count(&count).Error; err == nil && count > 0 {
+			// 确保另一条分支也不是 completed
+			var completedCount int64
+			_ = t.DB.Table("tb_task_steps").
+				Where("video_id = ? AND step_name IN ? AND status = ?",
+					t.StateManager.VideoID,
+					[]string{"B站必剪转录", "生成字幕"},
+					"completed",
+				).Count(&completedCount)
+			if completedCount == 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (t *TranslateSubtitle) findSourceSRTPath() (string, error) {

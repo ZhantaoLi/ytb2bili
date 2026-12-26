@@ -59,11 +59,18 @@ func (h *VideoHandler) RegisterRoutes(api *gin.RouterGroup) {
 	video := api.Group("/videos")
 	{
 		video.GET("", h.getVideoList)
+		video.POST("/probe", h.probeVideoURL)
 		video.POST("/batch-delete", h.batchDeleteVideos)
 		video.GET("/:id", h.getVideoDetail)
 		video.DELETE("/:id", h.deleteVideo)
 		video.POST("/:id/retry", h.retryVideo)
 		video.POST("/:id/steps/:stepName/retry", h.retryTaskStep)
+		video.POST("/:id/steps/:stepName/skip", h.skipTaskStep)
+		video.GET("/:id/upload-config", h.getVideoUploadConfig)
+		video.PUT("/:id/upload-config", h.updateVideoUploadConfig)
+		video.DELETE("/:id/upload-config", h.resetVideoUploadConfig)
+		video.GET("/:id/subtitles", h.getVideoSubtitles)
+		video.PUT("/:id/subtitles", h.updateVideoSubtitles)
 		video.GET("/:id/files", h.getVideoFiles)
 		video.GET("/:id/files/:filename", h.serveVideoFile)
 		video.POST("/:id/upload/video", h.manualUploadVideo)
@@ -109,14 +116,16 @@ type VideoInfo struct {
 
 // TaskStepInfo 任务步骤信息
 type TaskStepInfo struct {
-	StepName  string `json:"step_name"`
-	StepOrder int    `json:"step_order"`
-	Status    string `json:"status"`
-	StartTime string `json:"start_time"`
-	EndTime   string `json:"end_time"`
-	Duration  int64  `json:"duration"`
-	ErrorMsg  string `json:"error_msg"`
-	CanRetry  bool   `json:"can_retry"`
+	StepName   string `json:"step_name"`
+	StepOrder  int    `json:"step_order"`
+	Status     string `json:"status"`
+	StartTime  string `json:"start_time"`
+	EndTime    string `json:"end_time"`
+	Duration   int64  `json:"duration"`
+	ErrorMsg   string `json:"error_msg"`
+	ResultData string `json:"result_data,omitempty"`
+	SkipReason string `json:"skip_reason,omitempty"`
+	CanRetry   bool   `json:"can_retry"`
 }
 
 // getVideoList 获取视频列表
@@ -217,12 +226,14 @@ func (h *VideoHandler) getVideoDetail(c *gin.Context) {
 	var taskStepInfos []TaskStepInfo
 	for _, step := range taskSteps {
 		stepInfo := TaskStepInfo{
-			StepName:  step.StepName,
-			StepOrder: step.StepOrder,
-			Status:    step.Status,
-			Duration:  step.Duration,
-			ErrorMsg:  step.ErrorMsg,
-			CanRetry:  step.CanRetry,
+			StepName:   step.StepName,
+			StepOrder:  step.StepOrder,
+			Status:     step.Status,
+			Duration:   step.Duration,
+			ErrorMsg:   step.ErrorMsg,
+			ResultData: step.ResultData,
+			SkipReason: extractSkipReason(step.ResultData),
+			CanRetry:   step.CanRetry,
 		}
 
 		if step.StartTime != nil {

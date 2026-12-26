@@ -2,8 +2,10 @@
 
 import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { RefreshCw, Clock, Play, CheckCircle, Upload, AlertCircle, Trash2, X } from 'lucide-react';
+import { RefreshCw, Clock, Play, CheckCircle, Upload, AlertCircle, Trash2, X, SlidersHorizontal, SkipForward } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import UploadConfigModal from '@/components/video/UploadConfigModal';
+import SubtitleEditorPanel from '@/components/video/SubtitleEditorPanel';
 
 interface Video {
   id: number;
@@ -23,6 +25,7 @@ interface TaskStep {
   start_time: string;
   end_time: string;
   error_msg: string;
+  skip_reason?: string;
   can_retry: boolean;
 }
 
@@ -44,6 +47,9 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
   const [deleteError, setDeleteError] = useState('');
   const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [retryingVideoId, setRetryingVideoId] = useState<number | null>(null);
+  const [uploadModalVideo, setUploadModalVideo] = useState<Video | null>(null);
+  const [subtitleDelayMinutes, setSubtitleDelayMinutes] = useState<number>(60);
+  const [uploadingSubtitleId, setUploadingSubtitleId] = useState<number | null>(null);
   const [mounted, setMounted] = useState(false);
   const itemsPerPage = 10;
 
@@ -95,9 +101,22 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
 
   useEffect(() => {
     fetchVideos();
+    fetchBilibiliDelay();
     const interval = setInterval(fetchVideos, 30000);
     return () => clearInterval(interval);
   }, []);
+
+  const fetchBilibiliDelay = async () => {
+    try {
+      const res = await apiFetch('/config/bilibili');
+      const json = await res.json();
+      if ((json.code === 200 || json.code === 0) && typeof json.data?.subtitle_upload_delay_minutes === 'number') {
+        setSubtitleDelayMinutes(json.data.subtitle_upload_delay_minutes);
+      }
+    } catch {
+      // 保留默认值 60
+    }
+  };
 
   const fetchVideos = async () => {
     try {
@@ -171,6 +190,49 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
     }
   };
 
+  const handleSkipStep = async (videoId: number, stepName: string) => {
+    setActionMessage(null);
+    try {
+      const response = await apiFetch(`/videos/${videoId}/steps/${encodeURIComponent(stepName)}/skip`, {
+        method: 'POST',
+      });
+      const data = await response.json();
+      if (data.code === 200 || data.code === 0) {
+        setActionMessage({ type: 'success', text: data.message || `已跳过步骤：${stepName}` });
+        await Promise.all([fetchVideos(), fetchVideoDetails(videoId)]);
+      } else {
+        setActionMessage({ type: 'error', text: data.message || '跳过步骤失败' });
+      }
+    } catch (error) {
+      console.error('Error skipping step:', error);
+      setActionMessage({ type: 'error', text: '跳过请求失败，请检查后端服务' });
+    }
+  };
+
+  const handleManualUploadSubtitle = async (video: Video) => {
+    setUploadingSubtitleId(video.id);
+    setActionMessage(null);
+    try {
+      const response = await apiFetch(`/videos/${encodeURIComponent(video.video_id)}/upload/subtitle`, {
+        method: 'POST',
+      });
+      const data = await response.json();
+      if (data.code === 200 || data.code === 0) {
+        setActionMessage({ type: 'success', text: data.message || '已触发字幕上传' });
+        await fetchVideos();
+        if (expandedVideoId === video.id) {
+          await fetchVideoDetails(video.id);
+        }
+      } else {
+        setActionMessage({ type: 'error', text: data.message || '触发字幕上传失败' });
+      }
+    } catch {
+      setActionMessage({ type: 'error', text: '触发字幕上传请求失败' });
+    } finally {
+      setUploadingSubtitleId(null);
+    }
+  };
+
   const handleRetryVideo = async (video: Video) => {
     setRetryingVideoId(video.id);
     setActionMessage(null);
@@ -230,18 +292,22 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
 
   // 获取当前阶段描述
   const getStageDescription = (status: string) => {
+    const subDelayText =
+      subtitleDelayMinutes === 0
+        ? '视频已上传，将尽快自动上传字幕（也可手动立即上传）'
+        : `视频已上传，等待 ${subtitleDelayMinutes} 分钟后自动上传字幕（也可手动立即上传）`;
     const stageMap: { [key: string]: string } = {
       '001': '等待开始处理',
       '002': '正在执行准备任务链（下载视频→生成字幕→翻译字幕→生成元数据）',
-      '200': '准备阶段完成，等待视频上传（每小时上传1个）',
+      '200': '准备阶段完成，可编辑投稿信息后立即上传，或等待定时上传',
       '250': '准备阶段完成，但按要求保留在本地，不进入自动上传队列',
       '201': '正在上传视频到Bilibili',
-      '299': '视频上传失败，需要重试',
-      '300': '视频已上传，等待1小时后上传字幕',
+      '299': '视频上传失败，可修改投稿信息后重试',
+      '300': subDelayText,
       '301': '正在上传字幕到Bilibili',
-      '399': '字幕上传失败，需要重试',
+      '399': '字幕上传失败，可预览/替换字幕后重试',
       '400': '所有任务已完成',
-      '999': '准备阶段失败，需要检查任务步骤',
+      '999': '准备阶段失败，可重试或跳过可选字幕步骤继续',
     };
     return stageMap[status] || '未知状态';
   };
@@ -412,6 +478,33 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
                           </div>
                         </div>
                         <div className="flex items-center justify-end space-x-2 sm:ml-4 flex-shrink-0">
+                          {['200', '250', '299'].includes(video.status) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setUploadModalVideo(video);
+                              }}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 md:px-3.5 md:py-2 text-xs md:text-sm font-medium text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors"
+                            >
+                              <SlidersHorizontal className="w-3.5 h-3.5" />
+                              <span>投稿设置 / 上传</span>
+                            </button>
+                          )}
+                          {['300', '399'].includes(video.status) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleManualUploadSubtitle(video);
+                              }}
+                              disabled={uploadingSubtitleId === video.id}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 md:px-3.5 md:py-2 text-xs md:text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg transition-colors disabled:opacity-50"
+                            >
+                              <Upload className={`w-3.5 h-3.5 ${uploadingSubtitleId === video.id ? 'animate-pulse' : ''}`} />
+                              <span>立即上传字幕</span>
+                            </button>
+                          )}
                           {['999', '299', '399'].includes(video.status) && (
                             <button
                               type="button"
@@ -447,17 +540,27 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
                       </div>
                     </div>
                     {expandedVideoId === video.id && (
-                      <div className="p-4 border-t border-gray-200 dark:border-zinc-800/80 bg-gray-50 dark:bg-white/[0.02]">
+                      <div className="p-4 border-t border-gray-200 dark:border-zinc-800/80 bg-gray-50 dark:bg-white/[0.02] space-y-4">
                         {isDetailLoading ? (
                           <div className="text-center text-gray-500 dark:text-gray-400">加载任务步骤...</div>
                         ) : detailedVideo && detailedVideo.task_steps ? (
                           <TaskStepDetail 
                             steps={detailedVideo.task_steps} 
                             onRetry={(stepName) => handleRetryStep(video.id, stepName)}
+                            onSkip={(stepName) => handleSkipStep(video.id, stepName)}
                           />
                         ) : (
                           <div className="text-center text-gray-500 dark:text-gray-400">无任务步骤信息</div>
                         )}
+
+                        <SubtitleEditorPanel
+                          videoId={video.video_id}
+                          videoStatus={video.status}
+                          onUpdated={() => {
+                            fetchVideos();
+                            fetchVideoDetails(video.id);
+                          }}
+                        />
                       </div>
                     )}
                   </div>
@@ -533,7 +636,9 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
               <div className="flex-1">
                 <h4 className="font-medium text-gray-900 dark:text-white mb-1">字幕上传调度</h4>
                 <p className="text-xs md:text-sm text-gray-600 dark:text-gray-400">
-                  视频上传完成1小时后，自动上传对应的字幕文件
+                  {subtitleDelayMinutes === 0
+                    ? '当前配置延迟为 0 分钟：视频上传完成后尽快自动上传字幕（可在「系统设置 → B 站投稿默认」调整）'
+                    : `视频上传完成 ${subtitleDelayMinutes} 分钟后，自动上传对应的字幕文件（可在「系统设置 → B 站投稿默认」调整）`}
                 </p>
                 <div className="mt-2 text-xs text-gray-500 dark:text-gray-400">
                   等待上传字幕: {videos.filter(v => v.status === '300').length} 个
@@ -579,6 +684,28 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
           <div className="text-2xl font-bold text-red-600">{categories.failed.length}</div>
         </div>
       </div>
+
+      {/* 投稿信息编辑与确认弹窗 */}
+      {uploadModalVideo && (
+        <UploadConfigModal
+          videoId={uploadModalVideo.video_id}
+          videoStatus={uploadModalVideo.status}
+          open={Boolean(uploadModalVideo)}
+          onClose={() => setUploadModalVideo(null)}
+          onSaved={() => {
+            fetchVideos();
+            if (expandedVideoId === uploadModalVideo.id) {
+              fetchVideoDetails(uploadModalVideo.id);
+            }
+          }}
+          onUploaded={() => {
+            fetchVideos();
+            if (expandedVideoId === uploadModalVideo.id) {
+              fetchVideoDetails(uploadModalVideo.id);
+            }
+          }}
+        />
+      )}
 
       {/* 删除确认弹窗：使用 createPortal 渲染到 body，解决 z-index 和 backdrop-blur 遮挡及居中问题 */}
       {mounted && confirmTarget && createPortal(
@@ -646,7 +773,17 @@ export default function TaskQueueStats({ onVideoSelect }: TaskQueueStatsProps) {
   );
 }
 
-const TaskStepDetail = ({ steps, onRetry }: { steps: TaskStep[], onRetry: (stepName: string) => void }) => {
+const SKIPPABLE_STEP_NAMES = new Set(['B站必剪转录', '生成字幕', '翻译字幕', '上传字幕到Bilibili']);
+
+const TaskStepDetail = ({
+  steps,
+  onRetry,
+  onSkip,
+}: {
+  steps: TaskStep[];
+  onRetry: (stepName: string) => void;
+  onSkip: (stepName: string) => void;
+}) => {
   const getStatusColor = (status: string) => {
     switch (status) {
       case 'completed':
@@ -655,6 +792,8 @@ const TaskStepDetail = ({ steps, onRetry }: { steps: TaskStep[], onRetry: (stepN
         return 'bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-400';
       case 'running':
         return 'bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-400';
+      case 'skipped':
+        return 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300';
       case 'pending':
       default:
         return 'bg-gray-100 text-gray-800 dark:bg-white/[0.05] dark:text-gray-300';
@@ -667,8 +806,8 @@ const TaskStepDetail = ({ steps, onRetry }: { steps: TaskStep[], onRetry: (stepN
       <ul className="space-y-2">
         {[...steps].sort((a, b) => a.step_order - b.step_order).map(step => (
           <li key={step.step_name} className="p-3 bg-white dark:bg-white/[0.02] backdrop-blur-md rounded-xl border border-gray-200 dark:border-zinc-800/80">
-            <div className="flex items-center justify-between">
-              <div className="flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex-1 min-w-0">
                 <div className="flex items-center space-x-2">
                   <span className="font-medium text-gray-700 dark:text-gray-300">{step.step_name}</span>
                   <span className={`text-xs px-2 py-0.5 rounded-full ${getStatusColor(step.status)}`}>
@@ -678,15 +817,31 @@ const TaskStepDetail = ({ steps, onRetry }: { steps: TaskStep[], onRetry: (stepN
                 {step.error_msg && (
                   <p className="text-xs text-red-600 mt-1">错误: {step.error_msg}</p>
                 )}
+                {step.status === 'skipped' && step.skip_reason && (
+                  <p className="text-xs text-amber-700 dark:text-amber-300 mt-1">原因: {step.skip_reason}</p>
+                )}
               </div>
-              {step.can_retry && (
-                <button
-                  onClick={() => onRetry(step.step_name)}
-                  className="px-3 py-1 text-xs text-blue-600 dark:text-blue-400 bg-blue-100 dark:bg-blue-900/50 hover:bg-blue-200 dark:hover:bg-blue-800 rounded"
-                >
-                  重试
-                </button>
-              )}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {SKIPPABLE_STEP_NAMES.has(step.step_name) && (step.status === 'failed' || step.status === 'pending') && (
+                  <button
+                    type="button"
+                    onClick={() => onSkip(step.step_name)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs text-amber-800 dark:text-amber-300 bg-amber-100 dark:bg-amber-900/40 hover:bg-amber-200 dark:hover:bg-amber-800/60 rounded"
+                  >
+                    <SkipForward className="w-3 h-3" />
+                    <span>跳过并继续</span>
+                  </button>
+                )}
+                {step.can_retry && (
+                  <button
+                    type="button"
+                    onClick={() => onRetry(step.step_name)}
+                    className="px-3 py-1 text-xs text-blue-600 dark:text-blue-400 bg-blue-100 dark:bg-blue-900/50 hover:bg-blue-200 dark:hover:bg-blue-800 rounded"
+                  >
+                    重试
+                  </button>
+                )}
+              </div>
             </div>
           </li>
         ))}

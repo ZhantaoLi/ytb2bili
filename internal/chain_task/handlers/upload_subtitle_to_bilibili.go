@@ -80,6 +80,17 @@ func (t *UploadSubtitleToBilibili) Execute(context map[string]interface{}) bool 
 	t.App.Logger.Info("开始上传字幕到 Bilibili")
 	t.App.Logger.Info("========================================")
 
+	// 0. 检查单视频是否配置为跳过字幕上传
+	if t.StateManager != nil {
+		if override, err := LoadVideoUploadConfigOverride(t.StateManager.CurrentDir); err == nil && override != nil && override.SkipSubtitleUpload != nil && *override.SkipSubtitleUpload {
+			reason := "该视频已设置为跳过字幕上传"
+			t.App.Logger.Infof("⏭️  %s (VideoID=%s)", reason, t.StateManager.VideoID)
+			context["step_skipped"] = true
+			context["skip_reason"] = reason
+			return true
+		}
+	}
+
 	// 1. 检查是否有BVID（视频已上传成功）
 	bvid, exists := context["bili_bvid"].(string)
 	if !exists || bvid == "" {

@@ -23,10 +23,11 @@ type AppConfig struct {
 	Auth        AuthConfig    `toml:"auth"`
 	AppAuth     AppAuthConfig `toml:"app_auth"` // 应用启动认证配置
 	APIAuth     APIAuthConfig `toml:"api_auth"` // API请求认证配置（go-auth）
-	FileUpDir   string        `toml:"fileUpDir"`
-	DataPath    string        `toml:"data_path"`   // 数据存储路径（用于 cookies 等）
-	YtDlpPath   string        `toml:"yt_dlp_path"` // yt-dlp 安装路径
-	AutoUpload  bool          `toml:"auto_upload"` // 是否自动上传准备就绪的视频到Bilibili（false=仅准备到就绪态，需手动上传）
+	FileUpDir             string        `toml:"fileUpDir"`
+	DataPath              string        `toml:"data_path"`               // 数据存储路径（用于 cookies 等）
+	YtDlpPath             string        `toml:"yt_dlp_path"`             // yt-dlp 安装路径
+	CookieFallbackBrowser string        `toml:"cookie_fallback_browser"` // 无 cookies.txt 时的浏览器回退策略: auto/none/chrome/edge/firefox/chromium
+	AutoUpload            bool          `toml:"auto_upload"`             // 是否自动上传准备就绪的视频到Bilibili（false=仅准备到就绪态，需手动上传）
 
 	PrimaryAIService       string                  `toml:"primary_ai_service"`     // 首选AI服务提供商
 	TenCosConfig           *TencentCosConfig       `toml:"TenCosConfig"`           // 腾讯云 COS 存储配置
@@ -40,6 +41,7 @@ type AppConfig struct {
 	AnalyticsConfig        *AnalyticsConfig        `toml:"AnalyticsConfig"`        // 数据分析配置
 	BilibiliConfig         *BilibiliConfig         `toml:"BilibiliConfig"`         // Bilibili上传配置
 	WhisperConfig          *WhisperConfig          `toml:"WhisperConfig"`          // Whisper 语音识别配置
+	StorageConfig          *StorageConfig          `toml:"StorageConfig"`          // 存储与临时文件清理配置
 }
 
 // BilibiliConfig Bilibili上传配置
@@ -57,9 +59,10 @@ type BilibiliConfig struct {
 	Dynamic          string `toml:"dynamic"`            // 动态文本（默认"发布了新视频！"）
 	OpenElec         int    `toml:"open_elec"`          // 是否开启充电面板 0=关闭, 1=开启
 	SelectionReserve int64  `toml:"selection_reserve"`  // 参与活动ID（0表示不参与）
-	UpSelectionReply int    `toml:"up_selection_reply"` // 是否展示推荐评论 0=关闭, 1=开启
-	UpCloseReply     int    `toml:"up_close_reply"`     // 是否关闭评论 0=开启评论, 1=关闭评论
-	UpCloseReward    int    `toml:"up_close_reward"`    // 是否关闭打赏 0=开启, 1=关闭
+	UpSelectionReply           int    `toml:"up_selection_reply"`            // 是否展示推荐评论 0=关闭, 1=开启
+	UpCloseReply               int    `toml:"up_close_reply"`                // 是否关闭评论 0=开启评论, 1=关闭评论
+	UpCloseReward              int    `toml:"up_close_reward"`               // 是否关闭打赏 0=开启, 1=关闭
+	SubtitleUploadDelayMinutes int    `toml:"subtitle_upload_delay_minutes"` // 视频上传后自动上传字幕的延迟分钟数（默认60，0表示尽快上传）
 }
 
 type TencentCosConfig struct {
@@ -199,12 +202,34 @@ type AnalyticsConfig struct {
 	EncryptionKey string `toml:"encryption_key"` // AES加密密钥（可选，16/24/32字节）
 }
 
-// WhisperConfig Whisper 语音识别配置
+// WhisperConfig Whisper / 字幕与 ASR 语音识别配置
 type WhisperConfig struct {
-	Enabled   bool   `toml:"enabled"`    // 是否启用 Whisper
-	ModelPath string `toml:"model_path"` // Whisper 模型文件路径
-	Language  string `toml:"language"`   // 识别语言 (en, zh, auto等)
-	Threads   int    `toml:"threads"`    // 使用的线程数
+	Enabled          bool   `toml:"enabled"`             // 是否启用字幕/ASR 分支
+	Provider         string `toml:"provider"`            // ASR 后端: bcut(默认) / whisper_api / whisper_cli / none
+	APIBaseURL       string `toml:"api_base_url"`        // OpenAI 兼容 ASR API Base URL（如 Groq/SiliconFlow/OpenAI）
+	APIKey           string `toml:"api_key"`             // OpenAI 兼容 ASR API Key
+	Model            string `toml:"model"`               // ASR 模型名（如 whisper-large-v3-turbo / whisper-1）
+	BinaryPath       string `toml:"binary_path"`         // 本地 whisper-cli 可执行文件路径（留空自动查找 PATH）
+	ModelPath        string `toml:"model_path"`          // 本地 Whisper 模型文件路径
+	Language         string `toml:"language"`            // 识别语言 (en, zh, auto等)
+	Threads          int    `toml:"threads"`             // 使用的线程数
+	SkipOnNoSubtitle bool   `toml:"skip_on_no_subtitle"` // 无可用原生字幕且 ASR 不可用/不匹配时自动跳过并继续准备流程
+}
+
+// StorageConfig 存储与临时产物自动清理配置
+type StorageConfig struct {
+	AutoCleanTempAudio     bool `toml:"auto_clean_temp_audio"`     // 准备完成后自动清理 bcut_segments/ 与临时 mp3/wav（默认 true）
+	AutoCleanUploadedVideo bool `toml:"auto_clean_uploaded_video"` // 全部上传完成(400)后自动清理本地原始视频文件（默认 false）
+	RetentionDays          int  `toml:"retention_days"`            // 已全部完成(400)任务大视频保留天数，0 表示不按天数自动清理
+}
+
+// DefaultStorageConfig 返回安全保守的默认存储清理策略。
+func DefaultStorageConfig() StorageConfig {
+	return StorageConfig{
+		AutoCleanTempAudio:     true,
+		AutoCleanUploadedVideo: false,
+		RetentionDays:          0,
+	}
 }
 
 // OpenAICompatibleConfig OpenAI兼容API配置
@@ -233,23 +258,26 @@ func DefaultBilibiliConfig() BilibiliConfig {
 		Dynamic:             "",  // 默认留空
 		OpenElec:            0,   // 默认关闭充电
 		SelectionReserve:    0,   // 默认不参与活动
-		UpSelectionReply:    0,   // 默认不展示推荐评论
-		UpCloseReply:        0,   // 默认开启评论
-		UpCloseReward:       1,   // 默认关闭打赏
+		UpSelectionReply:           0,   // 默认不展示推荐评论
+		UpCloseReply:               0,   // 默认开启评论
+		UpCloseReward:              1,   // 默认关闭打赏
+		SubtitleUploadDelayMinutes: 60,  // 默认视频上传后 60 分钟上传字幕，可设为 0
 	}
 }
 
 // NewDefaultConfig 创建默认配置
 func NewDefaultConfig() *AppConfig {
 	defaultBili := DefaultBilibiliConfig()
+	defaultStorage := DefaultStorageConfig()
 	return &AppConfig{
-		Listen:      ":8096",
-		Environment: "development",
-		Debug:       true,
-		FileUpDir:   "./data", // 默认任务文件目录
-		DataPath:    "./data", // 默认数据存储路径
-		YtDlpPath:   "",
-		AutoUpload:  false, // 默认关闭自动上传：视频准备到就绪态后停在 200，由用户手动上传
+		Listen:                ":8096",
+		Environment:           "development",
+		Debug:                 true,
+		FileUpDir:             "./data", // 默认任务文件目录
+		DataPath:              "./data", // 默认数据存储路径
+		YtDlpPath:             "",
+		CookieFallbackBrowser: "auto",
+		AutoUpload:            false, // 默认关闭自动上传：视频准备到就绪态后停在 200，由用户手动上传
 		Database: Database{
 			Type:     "sqlite",
 			Database: filepath.Join("data", "ytb2bili.db"),
@@ -332,6 +360,9 @@ func NewDefaultConfig() *AppConfig {
 
 		// Bilibili 配置（默认值，可被 config.toml 覆盖）
 		BilibiliConfig: &defaultBili,
+
+		// 存储清理配置（默认值，可被 config.toml 覆盖）
+		StorageConfig: &defaultStorage,
 
 		// // OpenAI 兼容 API 配置（默认值，可被 config.toml 覆盖）
 		OpenAICompatibleConfig: &OpenAICompatibleConfig{
@@ -434,6 +465,7 @@ func saveConfigLocked(config *AppConfig) error {
 		FileUpDir              string                  `toml:"fileUpDir"`
 		DataPath               string                  `toml:"data_path"`
 		YtDlpPath              string                  `toml:"yt_dlp_path"`
+		CookieFallbackBrowser  string                  `toml:"cookie_fallback_browser"`
 		AutoUpload             bool                    `toml:"auto_upload"`
 		PrimaryAIService       string                  `toml:"primary_ai_service"`
 		TenCosConfig           *TencentCosConfig       `toml:"TenCosConfig"`
@@ -445,6 +477,7 @@ func saveConfigLocked(config *AppConfig) error {
 		AnalyticsConfig        *AnalyticsConfig        `toml:"AnalyticsConfig"`
 		BilibiliConfig         *BilibiliConfig         `toml:"BilibiliConfig"`
 		WhisperConfig          *WhisperConfig          `toml:"WhisperConfig"`
+		StorageConfig          *StorageConfig          `toml:"StorageConfig"`
 	}{
 		Listen:                 config.Listen,
 		Environment:            config.Environment,
@@ -455,6 +488,7 @@ func saveConfigLocked(config *AppConfig) error {
 		FileUpDir:              config.FileUpDir,
 		DataPath:               config.DataPath,
 		YtDlpPath:              config.YtDlpPath,
+		CookieFallbackBrowser:  config.CookieFallbackBrowser,
 		AutoUpload:             config.AutoUpload,
 		PrimaryAIService:       config.PrimaryAIService,
 		TenCosConfig:           config.TenCosConfig,
@@ -466,6 +500,7 @@ func saveConfigLocked(config *AppConfig) error {
 		AnalyticsConfig:        config.AnalyticsConfig,
 		BilibiliConfig:         config.BilibiliConfig,
 		WhisperConfig:          config.WhisperConfig,
+		StorageConfig:          config.StorageConfig,
 	}
 
 	buf := new(bytes.Buffer)
@@ -630,4 +665,30 @@ func (c *AppConfig) GetWhisperConfig() WhisperConfig {
 		return WhisperConfig{}
 	}
 	return *c.WhisperConfig
+}
+
+// GetStorageConfig 返回存储清理配置的线程安全值拷贝。
+func (c *AppConfig) GetStorageConfig() StorageConfig {
+	if c == nil {
+		return DefaultStorageConfig()
+	}
+	c.RLock()
+	defer c.RUnlock()
+	if c.StorageConfig == nil {
+		return DefaultStorageConfig()
+	}
+	return *c.StorageConfig
+}
+
+// GetCookieFallbackBrowser 返回浏览器 Cookie 回退策略配置的线程安全值拷贝。
+func (c *AppConfig) GetCookieFallbackBrowser() string {
+	if c == nil {
+		return "auto"
+	}
+	c.RLock()
+	defer c.RUnlock()
+	if c.CookieFallbackBrowser == "" {
+		return "auto"
+	}
+	return c.CookieFallbackBrowser
 }

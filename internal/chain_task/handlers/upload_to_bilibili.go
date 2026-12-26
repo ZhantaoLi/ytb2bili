@@ -18,6 +18,7 @@ import (
 	"github.com/ZhantaoLi/ytb2bili/internal/core/types"
 	"github.com/ZhantaoLi/ytb2bili/internal/storage"
 	"github.com/ZhantaoLi/ytb2bili/pkg/cos"
+	"github.com/ZhantaoLi/ytb2bili/pkg/store/model"
 	"github.com/ZhantaoLi/ytb2bili/pkg/utils"
 	"github.com/difyz9/bilibili-go-sdk/bilibili"
 )
@@ -380,7 +381,13 @@ func (t *UploadToBilibili) buildStudioInfo(video *bilibili.Video, coverURL strin
 	tags := "视频"
 
 	// 从数据库查询视频的标题和描述信息
-	savedVideo, err := t.SavedVideoService.GetVideoByVideoID(t.StateManager.VideoID)
+	var savedVideo *model.SavedVideo
+	var err error
+	if t.SavedVideoService != nil {
+		savedVideo, err = t.SavedVideoService.GetVideoByVideoID(t.StateManager.VideoID)
+	} else {
+		err = fmt.Errorf("SavedVideoService 未初始化")
+	}
 	if err != nil {
 		t.App.Logger.Warnf("⚠️ 无法从数据库获取视频信息: %v，将使用默认值", err)
 	} else {
@@ -566,6 +573,20 @@ func (t *UploadToBilibili) buildStudioInfo(video *bilibili.Video, coverURL strin
 		t.App.Logger.Warn("⚠️ 有封面图片路径但未上传成功，视频可能使用默认截屏封面")
 	}
 
+	// 检查单视频投稿覆盖配置（upload_config.json）：优先于全局 [BilibiliConfig] 模板
+	override, _ := LoadVideoUploadConfigOverride(t.StateManager.CurrentDir)
+	if override != nil {
+		if override.Title != nil && strings.TrimSpace(*override.Title) != "" {
+			title = strings.TrimSpace(*override.Title)
+		}
+		if override.Description != nil {
+			desc = *override.Description
+		}
+		if override.Tags != nil {
+			tags = strings.TrimSpace(*override.Tags)
+		}
+	}
+
 	// 检查是否有中文字幕
 	zhSRTPath := filepath.Join(t.StateManager.CurrentDir, "zh.srt")
 	hasZhSubtitle := false
@@ -573,12 +594,15 @@ func (t *UploadToBilibili) buildStudioInfo(video *bilibili.Video, coverURL strin
 		hasZhSubtitle = true
 		t.App.Logger.Info("✓ 检测到中文字幕文件")
 	}
+	if override != nil && override.SkipSubtitleUpload != nil && *override.SkipSubtitleUpload {
+		hasZhSubtitle = false
+	}
 
 	// 更新video对象的Title为翻译后的标题
 	video.Title = title
 	t.App.Logger.Infof("✓ 设置视频Title为: %s", title)
 
-	// 读取配置（统一使用 types.DefaultBilibiliConfig() 作为默认值来源）
+	// 读取配置（单视频覆盖 > 全局 [BilibiliConfig] > DefaultBilibiliConfig）
 	defaults := types.DefaultBilibiliConfig()
 	biliConfig := t.App.Config.GetBilibiliConfig()
 
@@ -598,6 +622,39 @@ func (t *UploadToBilibili) buildStudioInfo(video *bilibili.Video, coverURL strin
 	upSelectionReply := biliConfig.UpSelectionReply
 	upCloseReply := biliConfig.UpCloseReply
 	upCloseReward := biliConfig.UpCloseReward
+
+	if override != nil {
+		if override.Copyright != nil && (*override.Copyright == 1 || *override.Copyright == 2) {
+			copyright = *override.Copyright
+		}
+		if override.NoReprint != nil && (*override.NoReprint == 0 || *override.NoReprint == 1) {
+			noReprint = *override.NoReprint
+		}
+		if override.Source != nil {
+			source = strings.TrimSpace(*override.Source)
+		}
+		if override.Tid != nil && *override.Tid > 0 {
+			tid = *override.Tid
+		}
+		if override.Dynamic != nil {
+			dynamic = *override.Dynamic
+		}
+		if override.OpenElec != nil && (*override.OpenElec == 0 || *override.OpenElec == 1) {
+			openElec = *override.OpenElec
+		}
+		if override.SelectionReserve != nil && *override.SelectionReserve >= 0 {
+			selectionReserve = *override.SelectionReserve
+		}
+		if override.UpSelectionReply != nil && (*override.UpSelectionReply == 0 || *override.UpSelectionReply == 1) {
+			upSelectionReply = *override.UpSelectionReply
+		}
+		if override.UpCloseReply != nil && (*override.UpCloseReply == 0 || *override.UpCloseReply == 1) {
+			upCloseReply = *override.UpCloseReply
+		}
+		if override.UpCloseReward != nil && (*override.UpCloseReward == 0 || *override.UpCloseReward == 1) {
+			upCloseReward = *override.UpCloseReward
+		}
+	}
 
 	// 如果是转载且没有提供来源，使用视频URL作为来源
 	if copyright == 2 && source == "" {

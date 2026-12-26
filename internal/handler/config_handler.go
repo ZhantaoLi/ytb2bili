@@ -45,7 +45,11 @@ func (h *ConfigHandler) RegisterRoutes(server *core.AppServer) {
 		config.PUT("/auto-upload", h.updateAutoUploadConfig)
 		config.GET("/youtube-cookies", h.getYouTubeCookiesStatus)
 		config.PUT("/youtube-cookies", h.updateYouTubeCookies)
+		config.PUT("/youtube-cookies/fallback", h.updateCookieFallbackBrowser)
 		config.DELETE("/youtube-cookies", h.deleteYouTubeCookies)
+		config.GET("/storage", h.getStorageConfigAndUsage)
+		config.PUT("/storage", h.updateStorageConfig)
+		config.POST("/storage/cleanup", h.cleanupStorage)
 		config.GET("/runtime-status", h.getRuntimeStatus)
 	}
 }

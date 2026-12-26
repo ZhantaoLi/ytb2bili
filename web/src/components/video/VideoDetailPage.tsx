@@ -7,6 +7,7 @@ import { apiFetch, videoApi } from '@/lib/api';
 import TaskStepList from './TaskStepList';
 import StatusBadge from '@/components/ui/StatusBadge';
 import VideoActions from './VideoActions';
+import SubtitleEditorPanel from './SubtitleEditorPanel';
 
 interface VideoDetailPageProps {
   videoId: string;
@@ -56,6 +57,24 @@ export default function VideoDetailPage({ videoId, onBack }: VideoDetailPageProp
     } catch (err: any) {
       console.error('重试任务失败:', err);
       alert('重试失败，请稍后再试');
+    }
+  };
+
+  const handleSkipStep = async (stepName: string) => {
+    try {
+      const res = await apiFetch(
+        `/videos/${encodeURIComponent(videoId)}/steps/${encodeURIComponent(stepName)}/skip`,
+        { method: 'POST' }
+      );
+      const json = await res.json();
+      if (json.code === 200 || json.code === 0) {
+        setTimeout(() => fetchVideoDetail(true), 500);
+      } else {
+        alert(json.message || '跳过失败');
+      }
+    } catch (err) {
+      console.error('跳过任务失败:', err);
+      alert('跳过失败，请稍后再试');
     }
   };
 
@@ -274,7 +293,15 @@ export default function VideoDetailPage({ videoId, onBack }: VideoDetailPageProp
             <TaskStepList
               steps={video.task_steps}
               onRetryStep={handleRetryStep}
+              onSkipStep={handleSkipStep}
               isRetrying={refreshing}
+            />
+
+            {/* 字幕预览、下载、替换与跳过上传 */}
+            <SubtitleEditorPanel
+              videoId={video.video_id}
+              videoStatus={video.status}
+              onUpdated={handleRefresh}
             />
           </div>
 

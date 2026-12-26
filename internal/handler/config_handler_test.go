@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -83,7 +84,7 @@ func TestYouTubeCookiesEndpointsDoNotLeakValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cookies.txt not written: %v", err)
 	}
-	if info.Mode().Perm() != 0600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Fatalf("cookies.txt perm = %o, want 0600", info.Mode().Perm())
 	}
 

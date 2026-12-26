@@ -72,3 +72,27 @@ func TestUploadSchedulerEmptyQueueDoesNotReportUpload(t *testing.T) {
 		t.Fatal("uploadNextSubtitle() uploaded = true on empty queue, want false")
 	}
 }
+
+func TestUploadSchedulerSubtitleUploadDelayConfigurable(t *testing.T) {
+	// BilibiliConfig == nil -> 兼容默认 60 分钟
+	sDefault := NewUploadScheduler(&core.AppServer{Config: &types.AppConfig{}, Logger: zap.NewNop().Sugar()}, cron.New(cron.WithSeconds()), nil, nil, nil)
+	if got := sDefault.subtitleUploadDelay(); got != time.Hour {
+		t.Fatalf("default subtitleUploadDelay() = %v, want 1h", got)
+	}
+
+	// 显式配置 0 分钟 -> 立即调度
+	biliZero := types.DefaultBilibiliConfig()
+	biliZero.SubtitleUploadDelayMinutes = 0
+	sZero := NewUploadScheduler(&core.AppServer{Config: &types.AppConfig{BilibiliConfig: &biliZero}, Logger: zap.NewNop().Sugar()}, cron.New(cron.WithSeconds()), nil, nil, nil)
+	if got := sZero.subtitleUploadDelay(); got != 0 {
+		t.Fatalf("zero subtitleUploadDelay() = %v, want 0", got)
+	}
+
+	// 自定义 15 分钟
+	bili15 := types.DefaultBilibiliConfig()
+	bili15.SubtitleUploadDelayMinutes = 15
+	s15 := NewUploadScheduler(&core.AppServer{Config: &types.AppConfig{BilibiliConfig: &bili15}, Logger: zap.NewNop().Sugar()}, cron.New(cron.WithSeconds()), nil, nil, nil)
+	if got := s15.subtitleUploadDelay(); got != 15*time.Minute {
+		t.Fatalf("15m subtitleUploadDelay() = %v, want 15m", got)
+	}
+}

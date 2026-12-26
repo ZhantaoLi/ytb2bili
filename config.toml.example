@@ -7,6 +7,7 @@ debug = false
 fileUpDir = "./data"
 data_path = "./data"
 yt_dlp_path = ""
+cookie_fallback_browser = "auto"
 auto_upload = false
 primary_ai_service = ""
 
@@ -31,9 +32,15 @@ proxy_host = "http://127.0.0.1:10809"
 
 [WhisperConfig]
 enabled = true
+provider = "bcut"
+api_base_url = ""
+api_key = ""
+model = ""
+binary_path = ""
 language = "en"
 model_path = ""
 threads = 0
+skip_on_no_subtitle = false
 
 [DeepLXConfig]
 enabled = false
@@ -85,6 +92,12 @@ selection_reserve = 0
 up_selection_reply = 0
 up_close_reply = 0
 up_close_reward = 1
+subtitle_upload_delay_minutes = 60
+
+[StorageConfig]
+auto_clean_temp_audio = true
+auto_clean_uploaded_video = false
+retention_days = 0
 
 [TenCosConfig]
 enabled = false

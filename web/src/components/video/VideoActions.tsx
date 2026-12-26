@@ -1,8 +1,9 @@
 'use client';
 
 import { useState } from 'react';
-import { Upload, FileText, AlertCircle, CheckCircle, Loader2, Trash2 } from 'lucide-react';
+import { Upload, FileText, AlertCircle, CheckCircle, Loader2, Trash2, SlidersHorizontal } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import UploadConfigModal from './UploadConfigModal';
 
 interface VideoActionsProps {
   videoId: string;
@@ -14,6 +15,7 @@ export default function VideoActions({ videoId, status, onSuccess }: VideoAction
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
 
   const handleManualUploadVideo = async () => {
     if (!confirm('确定要立即上传视频吗？这将打断定时上传队列。')) {
@@ -113,7 +115,7 @@ export default function VideoActions({ videoId, status, onSuccess }: VideoAction
   };
 
   // 根据状态决定显示哪些操作按钮
-  const canUploadVideo = ['200', '299'].includes(status);
+  const canUploadVideo = ['200', '250', '299'].includes(status);
   const canUploadSubtitle = ['300', '399'].includes(status);
 
   return (
@@ -143,28 +145,20 @@ export default function VideoActions({ videoId, status, onSuccess }: VideoAction
           </h3>
 
           <div className="space-y-2">
-            {/* 手动上传视频按钮 */}
+            {/* 编辑投稿信息并上传视频按钮 */}
             {canUploadVideo && (
               <div>
                 <button
-                  onClick={handleManualUploadVideo}
+                  type="button"
+                  onClick={() => setUploadModalOpen(true)}
                   disabled={uploading}
                   className="w-full flex items-center justify-center space-x-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
-                  {uploading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>处理中...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Upload className="w-4 h-4" />
-                      <span>立即上传视频</span>
-                    </>
-                  )}
+                  <SlidersHorizontal className="w-4 h-4" />
+                  <span>编辑投稿信息 / 立即上传</span>
                 </button>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-                  {status === '200' ? '视频已准备就绪，可以立即上传' : '视频上传失败，可以重试'}
+                  {status === '200' ? '上传前可逐视频修改标题、分区、标签、版权与字幕开关' : '可调整投稿信息后重新上传'}
                 </p>
               </div>
             )}
@@ -234,6 +228,21 @@ export default function VideoActions({ videoId, status, onSuccess }: VideoAction
           删除后将无法恢复，请谨慎操作
         </p>
       </div>
+
+      <UploadConfigModal
+        videoId={videoId}
+        videoStatus={status}
+        open={uploadModalOpen}
+        onClose={() => setUploadModalOpen(false)}
+        onSaved={() => {
+          setSuccess('单视频投稿配置已保存');
+          onSuccess?.();
+        }}
+        onUploaded={() => {
+          setSuccess('视频上传任务已启动，请等待上传完成');
+          setTimeout(() => onSuccess?.(), 1500);
+        }}
+      />
     </div>
   );
 }

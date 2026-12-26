@@ -191,6 +191,7 @@ func TestBuildYtDlpAuthAttempts_ConvertsHeaderCookiesAndCleansUp(t *testing.T) {
 	cfg := types.NewDefaultConfig()
 	cfg.Path = filepath.Join(tmpDir, "config.toml")
 	cfg.DataPath = filepath.Join(tmpDir, "data")
+	cfg.CookieFallbackBrowser = "chrome"
 	task := NewDownloadVideo("download", &core.AppServer{Config: cfg, Logger: zap.NewNop().Sugar()}, &manager.StateManager{VideoID: "dQw4w9WgXcQ"}, nil, nil)
 
 	attempts, cleanup := task.buildYtDlpAuthAttempts()
@@ -229,12 +230,13 @@ func TestBuildYtDlpAuthAttempts_SkipsInvalidCookiesFile(t *testing.T) {
 	cfg := types.NewDefaultConfig()
 	cfg.Path = filepath.Join(tmpDir, "config.toml")
 	cfg.DataPath = filepath.Join(tmpDir, "data")
+	cfg.CookieFallbackBrowser = "none"
 	task := NewDownloadVideo("download", &core.AppServer{Config: cfg, Logger: zap.NewNop().Sugar()}, &manager.StateManager{VideoID: "dQw4w9WgXcQ"}, nil, nil)
 
 	attempts, cleanup := task.buildYtDlpAuthAttempts()
 	defer cleanup()
 
-	if len(attempts) != 1 || strings.Join(attempts[0].args, " ") != "--cookies-from-browser chrome" {
-		t.Fatalf("expected invalid cookies file to be skipped and fall back to Chrome, got %#v", attempts)
+	if len(attempts) != 1 || len(attempts[0].args) != 0 {
+		t.Fatalf("expected invalid cookies with browser fallback disabled to fall back to unauthenticated direct attempt, got %#v", attempts)
 	}
 }
